@@ -65,7 +65,7 @@ the web build does not yet implement playlist auto-advance.
 
 ## Input modes
 
-| Mode | Web behaviour | Native Glyphs Pro | Parity |
+| Mode | Web behaviour | Reference app | Parity |
 | --- | --- | --- | --- |
 | **Image Print** | Pick an image file, preview it, print it directly at print-head width. | Print images directly. | Functional |
 | **Observing** | Print a photo from the library directly, or reveal a typed prediction manually / with a 3-second auto-trigger. | Print images directly from the photo library. | Functional |
@@ -89,7 +89,7 @@ the web build does not yet implement playlist auto-advance.
 * macOS/Chrome are the best targets for Voice/Eyes.
 * The native **URL Scheme Mode** is represented in the web build by a deep link
   (`?screen=mode&mode=api&value=…`) and `postMessage` inside API Mode. Browsers
-  cannot register a custom `glyphs://` handler the way a native app can.
+  cannot register a custom URL scheme handler the way a native app can.
 
 ---
 
@@ -222,8 +222,8 @@ curl 'http://localhost:8080/api'
 
 Open **`http://localhost:8080/api` in a browser** to get an input form: type a
 value, press **Send value**, then copy the endpoint URL it shows. Browsers get the
-form; API Mode (`Accept: application/json`) gets JSON. The form's **Open in Glyphs
-API Mode** button opens the app with that value already loaded.
+form; API Mode (`Accept: application/json`) gets JSON. The form's **Open in
+Wonderful App API Mode** button opens the app with that value already loaded.
 
 Open API Mode, leave the default endpoint, then run the first `curl` in another
 terminal. The app picks up `HELLO` on the next poll.
@@ -272,13 +272,18 @@ Then set `https://your-domain.example/wonderful-api` in Settings → API endpoin
   * Web Bluetooth for the BLE families (`A50/A80/A81/L11/L12/L2/L3/L4/L50/L80/L90`,
     service `ff00`, write `ff02`, notify `ff03`/`ff01`).
   * Web Serial bridge for classic SPP printers; Safari does not expose SPP.
-* **iPhone/iPad BLE printing:** Safari has no Web Bluetooth API. Open the same
-  HTTPS page in the free **Bluefy** browser
-  (`https://apps.apple.com/app/bluefy-web-ble-browser/id1492822055`), then use
-  Printer → Scan for printers. The in-app **Settings → Printing on iPhone / iPad**
-  guide includes a copy-link button. This is a browser limitation, not an app
-  setting; a native iOS build or a local Bluetooth bridge is required for
-  printing directly inside Safari.
+* **iPhone/iPad BLE printing:**
+  * In the **native iOS app** (see `README-CAPACITOR.md`), BLE works directly.
+    Safari and WKWebView expose no Web Bluetooth API, so
+    `src/js/ble-capacitor.js` implements the subset the printer transport uses
+    and routes it through the `@capacitor-community/bluetooth-le` plugin
+    (CoreBluetooth): device selection, service/characteristic discovery,
+    notifications for battery replies, and both write styles.
+  * In the **browser**, Safari still has no Web Bluetooth API. Open the same
+    HTTPS page in the free **Bluefy** browser
+    (`https://apps.apple.com/app/bluefy-web-ble-browser/id1492822055`), then use
+    Printer → Scan for printers. The in-app **Settings → Printing on iPhone / iPad**
+    guide includes a copy-link button.
 * Battery query, vendor self-test, auto-shutdown sync and reconnect of the last
   BLE printer are implemented. A drop during a print triggers a quiet reconnect;
   the write size is halved and the gap doubled first to keep iOS links stable.
@@ -334,7 +339,7 @@ tile on Home when off. Templates have their own independent on/off switch.
 | Templates list, create, duplicate, import, enable/disable, playlist rank | Implemented |
 | Handwriting recorder and stroke rendering | Implemented |
 | Handwritten magic square and analog clock | Implemented as separate Home features with visible total/time inputs, live previews and Print |
-| Real thermal printing (ESC/POS, TSPL, BLE/serial, dithering) | Implemented; iPhone/iPad BLE printing needs Bluefy because Safari has no Web Bluetooth |
+| Real thermal printing (ESC/POS, TSPL, BLE/serial, dithering) | Implemented; native iOS build prints over BLE via the CoreBluetooth polyfill, the browser build needs Chrome or Bluefy |
 | Auto-shutdown, battery, self-test, reconnect, darkness | Implemented |
 
 ---

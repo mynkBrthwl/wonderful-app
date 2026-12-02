@@ -1,49 +1,95 @@
-# Capacitor iOS Setup
+# iOS Build (Capacitor)
 
-This adds a native iOS wrapper around the Wonderful App for BLE printing and fullscreen.
+The native iOS app is built automatically by GitHub Actions on a macOS runner.
+No Mac is needed locally.
 
-## Quick Start
+## How it works
 
-1. **Install dependencies**: `npm ci`
-2. **Build web assets**: `npm run copy:www`
-3. **Sync with iOS**: `npx cap sync ios` (run this in CI)
-4. **Build IPA**: GitHub Actions will build an unsigned `Glyphs.ipa`
-5. **Install**: Use SideStore/AltStore to sign with your free Apple ID
+```
+src/  ──copy:www──>  www/  ──cap add ios──>  ios/  ──xcodebuild──>  App.app  ──zip──>  WonderfulApp.ipa
+```
 
-## What's Changed
+- `src/` is the source of truth. `www/` is a generated copy (git-ignored).
+- `npx cap add ios` generates the Xcode project on the runner, so the `ios/`
+  folder is not committed.
+- The build is **unsigned**. It is signed later with a free Apple ID through
+  SideStore / AltStore / Sideloadly, which also handles the weekly refresh.
 
-- `package.json` - Capacitor dependencies
-- `capacitor.config.json` - App config
-- `src/js/ble-capacitor.js` - Web Bluetooth → Capacitor BLE plugin bridge
-- `src/js/ocr.js` - OCR abstraction for future Eyes mode
-- `src/js/app.js` - Loads polyfill when Capacitor detected
-- `src/js/modes.js` - Uses OCR abstraction
-- `.github/workflows/build-ios.yml` - CI to build unsigned IPA
-- `ios-permissions.md` - Required iOS permissions
-- `sideload-guide.md` - How to install on iPhone
+## Workflow
 
-## Features Working
+`.github/workflows/build.yml` runs on every push to `main`:
 
-- ✅ BLE thermal printing (via Capacitor plugin)
-- ✅ Fullscreen native app
-- ✅ Camera (file picker for Image Print/Observing)
-- ✅ Voice dictation (via Capacitor plugin)
-- ✅ All other modes unchanged
+| Step | Purpose |
+| --- | --- |
+| Select Xcode | Pin the toolchain to Xcode 16.4 |
+| Install dependencies | `npm ci` (plugins included) |
+| Copy web assets | `npm run copy:www` populates `www/` |
+| Add iOS platform | `npx cap add ios` |
+| Apply permissions | `scripts/apply_permissions.py` patches `Info.plist` |
+| Sync Capacitor | `npx cap sync ios` |
+| Resolve packages | `xcodebuild -resolvePackageDependencies` (Swift Package Manager) |
+| Build | `xcodebuild` against `App.xcodeproj` with `CODE_SIGNING_ALLOWED=NO` |
+| Package | Zips `Payload/App.app` into `WonderfulApp.ipa` |
+| Upload | Artifact `WonderfulApp-ipa` on the run page |
 
-## Features Needing Work
+The artifact is downloadable from the run summary page in the Actions tab.
 
-- ⚠️ Eyes OCR - needs Vision plugin later
-- ⚠️ Voice mode - uses Capacitor plugin, not Web Speech
+### Notes on the toolchain
 
-## Distribution
+Capacitor 8 resolves plugins through **Swift Package Manager**, not CocoaPods.
+There is no `App.xcworkspace` and no `Podfile` — the build targets
+`ios/App/App.xcodeproj` directly, and the plugin dependencies are declared in
+`ios/App/CapApp-SPM/Package.swift`. The deployment target is iOS 15.0.
 
-The free path uses weekly sideloading with a free Apple ID. The paid path ($99/yr) allows 1-year certificates and TestFlight.
+## Permissions
 
-## Rebuilding
+`scripts/apply_permissions.py` adds these to the generated `Info.plist` without
+overwriting anything Capacitor already set:
 
-After code changes:
-1. Push to main/master
-2. GitHub Actions builds new IPA
-3. Reinstall with SideStore/AltStore
+- `NSBluetoothAlwaysUsageDescription` — thermal printer
+- `NSCameraUsageDescription` — Eyes mode
+- `NSMicrophoneUsageDescription` — voice input
+- `NSSpeechRecognitionUsageDescription` — dictation
+- `NSPhotoLibraryUsageDescription` — image printing
+- `NSLocalNetworkUsageDescription` — LAN printers
+- `UIStatusBarHidden` / `UIRequiresFullScreen` — fullscreen presentation
 
-Note: The free certificate expires every 7 days, so you'll need to refresh weekly.
+## BLE on iOS
+
+Safari and WKWebView do not expose Web Bluetooth. `src/js/ble-capacitor.js`
+implements the subset of the Web Bluetooth API that `printer.js` uses, backed by
+the `@capacitor-community/bluetooth-le` plugin (CoreBluetooth):
+
+- `requestDevice()` / `getDevices()`
+- `device.gatt.connect()` → `getPrimaryService()` / `getPrimaryServices()`
+- `service.getCharacteristics()` / `getCharacteristic()`
+- `startNotifications()` + `characteristicvaluechanged` events
+- `writeValue()` / `writeValueWithoutResponse()` / `writeValueWithResponse()`
+- `gattserverdisconnected` events
+
+The polyfill is installed only when `window.Capacitor` is present, so the
+browser build keeps using the real Web Bluetooth API.
+
+Run the polyfill tests with:
+
+```bash
+npm run test:ble
+```
+
+## Local development
+
+```bash
+npm install
+npm run build       # populate www/
+npm run cap:sync    # requires macOS + Xcode
+npm run serve       # or: node serve.js
+```
+
+## Installing on the iPhone
+
+1. Download `WonderfulApp.ipa` from the Actions run page.
+2. Install it with SideStore, AltStore, or Sideloadly using a free Apple ID.
+3. Enable **Settings → Privacy & Security → Developer Mode**.
+4. Re-sign every 7 days — the free Apple ID certificate expires weekly.
+
+See `sideload-guide.md` for the detailed steps.

@@ -8,7 +8,7 @@ import { fileURLToPath } from 'url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-console.log('🔍 Running Glyphs app tests...');
+console.log('🔍 Running Wonderful App tests...');
 
 // Check if all required files exist
 const requiredFiles = [
@@ -24,10 +24,16 @@ const requiredFiles = [
   'src/js/handwriting.js',
   'src/js/hand-alphabet.js',
   'src/js/hand-capture.js',
+  'src/js/ble-capacitor.js',
+  'src/js/ocr.js',
   'src/js/selftest.html',
   'src/js/capturetest.html',
   'assets/icon-512.png',
-  'docs/FEATURES.md'
+  'docs/FEATURES.md',
+  'capacitor.config.json',
+  'package.json',
+  'scripts/apply_permissions.py',
+  '.github/workflows/build.yml'
 ];
 
 const missingFiles = [];
@@ -48,7 +54,7 @@ if (missingFiles.length > 0) {
 // Check if dev server is running
 try {
   const response = execSync('curl -s http://localhost:8080/', { timeout: 2000 });
-  if (response.includes('Glyphs')) {
+  if (response.includes('Wonderful App')) {
     console.log('✅ Dev server is running');
   } else {
     console.log('❌ Dev server not responding correctly');
@@ -96,7 +102,7 @@ try {
     `curl -s -H 'Accept: text/html' "http://localhost:8080/api?value=HELLO"`,
     { timeout: 3000 }
   ).toString();
-  console.log(page.includes('Glyphs API mock') && page.includes('name="value"')
+  console.log(page.includes('Wonderful App API mock') && page.includes('name="value"')
     ? '✅ /api shows an input form in a browser'
     : '❌ /api browser form missing');
 } catch (e) {
@@ -545,4 +551,4 @@ console.log('\n🚀 Test complete!');
 console.log('\n📸 For REA analysis:');
 console.log('1. Visit http://localhost:8080/');
 console.log('2. Use browser capture in REA to analyze each screen');
-console.log('3. Compare with original Glyphs Pro for design verification');
+console.log('3. Compare against the reference design for verification');

@@ -1,7 +1,7 @@
 /* ═══════════════════════════════════════════════════════════
    Template model + render engine.
 
-   Glyphs Pro prints "physical predictions": receipts, folded lottery
+   This app prints "physical predictions": receipts, folded lottery
    tickets, words, numbers, drawings. A template is a named layout
    with one or more text fields; the renderer paints it onto a
    white canvas that is then rasterised for the thermal head.
@@ -12,7 +12,7 @@ import {
   getHand, getActiveHandId
 } from './handwriting.js';
 
-/** Glyph types shipped with the reference (Glyphs icon: text/icon). */
+/** Glyph types available on a template (icon: text or image). */
 export const GLYPH_TYPES = ['text', 'icon', 'number', 'receipt', 'ticket', 'drawing', 'none'];
 
 export const DEFAULT_FONTS = [
@@ -35,7 +35,7 @@ export const PAPER = {
 };
 
 /**
- * Seed templates — names mirror the Templates screen in Glyphs Pro
+ * Seed templates — names mirror common prediction-paper formats
  * (*master api, *Premier Inn, … AMC Ticket, 5 aus 50 lotto …).
  */
 export function seedTemplates() {

@@ -1,5 +1,5 @@
 /* ═══════════════════════════════════════════════════════════
-   GLYPHS — app controller.
+   Wonderful App — app controller.
    Navigation between Home, Templates, Settings, Mode and Printer,
    plus the shared print-preview pipeline.
    ═══════════════════════════════════════════════════════════ */
@@ -16,9 +16,13 @@ import {
 } from './handwriting.js';
 import { mountHandCapture } from './hand-capture.js';
 
-// Load Capacitor polyfills if needed
+/* In the native build, install the Web Bluetooth polyfill BEFORE printer.js
+   is used. The import is static so it is evaluated first, and the polyfill
+   overrides navigator.bluetooth before any scan can happen. */
+import { installBluetoothPolyfill } from './ble-capacitor.js';
+
 if (window.Capacitor) {
-  import('./ble-capacitor.js').catch(console.error);
+  installBluetoothPolyfill();
 }
 
 const $ = (sel) => document.querySelector(sel);
@@ -207,7 +211,7 @@ function buildTemplates() {
 
     const main = h('div', { class: 'tpl-main', onclick: () => editTemplate(t) },
       h('div', { class: 'tpl-name' }, t.name),
-      h('div', { class: 'tpl-sub' }, `Glyphs icon: ${t.glyph} · Playlist Rank: ${t.playlistRank ?? 'Not Set'}`)
+      h('div', { class: 'tpl-sub' }, `Icon: ${t.glyph} · Playlist Rank: ${t.playlistRank ?? 'Not Set'}`)
     );
 
     const sw = toggle(t.enabled !== false, (v) => {
@@ -663,7 +667,7 @@ function openIosPrintingGuide() {
       step(1, 'Install Bluefy from the App Store.'),
       step(2, 'Tap “Copy page link” below.'),
       step(3, 'Open Bluefy and paste the link into its address bar.'),
-      step(4, 'In Glyphs, tap the printer icon → Scan for printers → select your printer.'),
+      step(4, 'In Wonderful App, tap the printer icon → Scan for printers → select your printer.'),
       step(5, 'Keep Bluefy open while printing. Netlify already provides the HTTPS ' +
         'connection Web Bluetooth requires.'),
       h('div', { class: 'toolbar mt' },
@@ -697,7 +701,7 @@ function openGuide() {
         'template chooser and cannot be printed. If every template is off, modes ask you to ' +
         'enable one first.'),
       section('How templates work',
-        'A template is a named layout: a paper shape, an optional Glyphs icon, and one field per ' +
+        'A template is a named layout: a paper shape, an optional icon, and one field per ' +
         'line of text. When a mode produces values, the first value fills the first field, the ' +
         'second fills the second, and so on; extra values are ignored and missing fields print ' +
         'blank. Tap a template’s “i” badge (or its row) to edit its name, icon, paper, playlist ' +

@@ -438,7 +438,7 @@ export class PrinterService extends Emitter {
   async connectBle(opts = {}) {
     if (!('bluetooth' in navigator)) {
       throw new Error(
-        'Web Bluetooth is not available in this browser. On iOS open the app in Bluefy ' +
+        'Bluetooth is not available in this browser. On iOS open the app in Bluefy ' +
         '(Safari does not support Web Bluetooth); on Android/desktop use Chrome or Edge over HTTPS.'
       );
     }

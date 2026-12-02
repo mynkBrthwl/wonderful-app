@@ -1,103 +1,353 @@
 /**
- * navigator.bluetooth polyfill for Capacitor using @capacitor-community/bluetooth-le
- * Load this only when window.Capacitor exists
+ * navigator.bluetooth polyfill for Capacitor on iOS.
+ *
+ * Safari / WKWebView does not expose the Web Bluetooth API, so the printer
+ * transport is mapped onto the @capacitor-community/bluetooth-le plugin,
+ * which talks to CoreBluetooth natively.
+ *
+ * Only the subset used by src/js/printer.js is implemented:
+ *   requestDevice(), getDevices()
+ *   device.gatt.connect() -> server.getPrimaryService() / getPrimaryServices()
+ *   service.getCharacteristics() / service.getCharacteristic()
+ *   characteristic.startNotifications() / addEventListener('characteristicvaluechanged')
+ *   characteristic.writeValue / writeValueWithoutResponse / writeValueWithResponse
+ *   device.addEventListener('gattserverdisconnected')
+ *
+ * The polyfill is installed only when running inside Capacitor, so the plain
+ * web build keeps using the real Web Bluetooth API.
  */
 
-import { BleClient } from '@capacitor-community/bluetooth-le';
+/**
+ * The native plugin is loaded lazily so the plain web build never tries to
+ * resolve a bare module specifier. `BleClient` is populated on first use.
+ */
+let BleClient = null;
 
-const connectedDevices = new Map();
+/** Loads the Capacitor BLE plugin (native builds only). */
+async function loadBleClient() {
+  if (BleClient) return BleClient;
+  const mod = await import('@capacitor-community/bluetooth-le');
+  BleClient = mod.BleClient;
+  return BleClient;
+}
 
-class BluetoothDevice {
+/** UUIDs are compared case-insensitively and may arrive in short or long form. */
+function sameUuid(a, b) {
+  if (!a || !b) return false;
+  const norm = (u) => String(u).replace(/[^0-9a-f]/gi, '').toLowerCase();
+  const x = norm(a);
+  const y = norm(b);
+  if (!x || !y) return false;
+  if (x === y) return true;
+  // A 16-bit UUID (ff00) is the short form of 0000ff00-0000-1000-8000-00805f9b34fb.
+  // The short value sits in the first 8 hex digits of the long form, so the
+  // long form is matched by its prefix rather than its suffix.
+  if (x.length === 4 && y.length === 32) return y.startsWith(`0000${x}`);
+  if (y.length === 4 && x.length === 32) return x.startsWith(`0000${y}`);
+  return false;
+}
+
+/**
+ * The plugin accepts a DataView or a string as a write value. The printer
+ * sends raw bytes, so they are handed over as a DataView.
+ *
+ * A DataView must only expose the requested range: the printer slices its
+ * job with subarray(), and reading the whole backing buffer would send
+ * bytes that belong to a different chunk.
+ */
+function toDataView(value) {
+  if (value instanceof DataView) return value;
+  if (value instanceof ArrayBuffer) return new DataView(value);
+  if (ArrayBuffer.isView(value)) {
+    return new DataView(value.buffer, value.byteOffset, value.byteLength);
+  }
+  if (Array.isArray(value)) {
+    const bytes = Uint8Array.from(value);
+    return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  }
+  throw new TypeError('Unsupported BLE value type');
+}
+
+/**
+ * A characteristic exposed by the native plugin, shaped like the Web Bluetooth
+ * BluetoothRemoteGATTCharacteristic that printer.js expects.
+ */
+class NativeCharacteristic {
+  constructor(deviceId, serviceUuid, raw) {
+    this.deviceId = deviceId;
+    this.serviceUuid = serviceUuid;
+    this.uuid = raw.uuid;
+    const p = raw.properties || {};
+    this.properties = {
+      read: !!p.read,
+      write: !!p.write,
+      writeWithoutResponse: !!p.writeWithoutResponse,
+      notify: !!p.notify,
+      indicate: !!p.indicate,
+      broadcast: !!p.broadcast
+    };
+    this._listeners = new Set();
+    this._notifying = false;
+  }
+
+  async startNotifications() {
+    if (this._notifying) return;
+    const client = await loadBleClient();
+    await client.startNotifications({
+      deviceId: this.deviceId,
+      service: this.serviceUuid,
+      characteristic: this.uuid
+    });
+    // The plugin emits every notification on a single 'read' listener. Each
+    // characteristic subscribes and filters for its own device/characteristic.
+    const handle = await client.addListener('read', (result) => {
+      if (!result || result.deviceId !== this.deviceId) return;
+      if (result.characteristic && result.characteristic !== this.uuid) return;
+      const view = toDataView(result.value);
+      const event = { target: { value: view } };
+      for (const cb of this._listeners) {
+        try { cb(event); } catch (_) {}
+      }
+    });
+    this._listenerHandle = handle;
+    this._notifying = true;
+  }
+
+  async stopNotifications() {
+    if (!this._notifying) return;
+    try {
+      const client = await loadBleClient();
+      await client.stopNotifications({
+        deviceId: this.deviceId,
+        service: this.serviceUuid,
+        characteristic: this.uuid
+      });
+      if (this._listenerHandle?.remove) await this._listenerHandle.remove();
+    } catch (_) {}
+    this._notifying = false;
+  }
+
+  addEventListener(type, callback) {
+    if (type === 'characteristicvaluechanged') this._listeners.add(callback);
+  }
+
+  removeEventListener(type, callback) {
+    if (type === 'characteristicvaluechanged') this._listeners.delete(callback);
+  }
+
+  async writeValueWithoutResponse(value) {
+    const client = await loadBleClient();
+    await client.writeWithoutResponse({
+      deviceId: this.deviceId,
+      service: this.serviceUuid,
+      characteristic: this.uuid,
+      value: toDataView(value)
+    });
+  }
+
+  async writeValueWithResponse(value) {
+    const client = await loadBleClient();
+    await client.write({
+      deviceId: this.deviceId,
+      service: this.serviceUuid,
+      characteristic: this.uuid,
+      value: toDataView(value)
+    });
+  }
+
+  async writeValue(value) {
+    const client = await loadBleClient();
+    await client.write({
+      deviceId: this.deviceId,
+      service: this.serviceUuid,
+      characteristic: this.uuid,
+      value: toDataView(value)
+    });
+  }
+}
+
+/** A GATT service exposing characteristics through the native plugin. */
+class NativeService {
+  constructor(deviceId, raw) {
+    this.deviceId = deviceId;
+    this.uuid = raw.uuid;
+    this._raw = raw;
+  }
+
+  async getCharacteristics() {
+    // The plugin returns the full GATT tree from getServices(); each service
+    // already carries its characteristics.
+    const list = this._raw.characteristics || [];
+    return list.map((c) => new NativeCharacteristic(this.deviceId, this.uuid, c));
+  }
+
+  async getCharacteristic(uuid) {
+    const list = await this.getCharacteristics();
+    const found = list.find((c) => sameUuid(c.uuid, uuid));
+    if (!found) throw new Error(`Characteristic ${uuid} not found`);
+    return found;
+  }
+}
+
+/** A connected peripheral, shaped like a Web Bluetooth BluetoothDevice. */
+class NativeBluetoothDevice {
   constructor(deviceId, name) {
     this.id = deviceId;
-    this.name = name;
+    this.name = name || '';
+    this._listeners = new Set();
     this.gatt = {
       connect: async () => {
-        await BleClient.connect({ deviceId });
-        return { getPrimaryService: this._getPrimaryService.bind(this) };
-      }
-    };
-    this.addEventListener = (event, callback) => {
-      if (event === 'gattserverdisconnected') {
-        BleClient.addListener('disconnected', (data) => {
-          if (data.deviceId === deviceId) callback();
-        });
+        const client = await loadBleClient();
+        await client.connect({ deviceId: this.id });
+        return this._server();
       }
     };
   }
 
-  async _getPrimaryService(uuid) {
-    const services = await BleClient.getServices(this.id);
-    const service = services.find(s => s.uuid.toLowerCase() === uuid.toLowerCase());
-    if (!service) throw new Error(`Service ${uuid} not found`);
-    
+  async _server() {
+    const client = await loadBleClient();
+    const result = await client.getServices({ deviceId: this.id });
+    const services = result?.services || [];
+    const serviceObjects = services.map((s) => new NativeService(this.id, s));
+
     return {
-      getCharacteristic: async (charUuid) => {
-        const characteristics = await BleClient.getCharacteristics(this.id, service.uuid);
-        const characteristic = characteristics.find(c => c.uuid.toLowerCase() === charUuid.toLowerCase());
-        if (!characteristic) throw new Error(`Characteristic ${charUuid} not found`);
-        
-        return {
-          startNotifications: async () => {
-            await BleClient.startNotifications(this.id, service.uuid, characteristic.uuid, 
-              (value) => {
-                const event = new CustomEvent('characteristicvaluechanged', { 
-                  detail: { target: { value: new DataView(value.buffer) } } 
-                });
-                characteristic._notifyCallback?.(event);
-              }
-            );
-          },
-          addEventListener: (event, callback) => {
-            if (event === 'characteristicvaluechanged') {
-              characteristic._notifyCallback = callback;
-            }
-          },
-          writeValueWithoutResponse: async (value) => {
-            await BleClient.write(this.id, service.uuid, characteristic.uuid, 
-              new Uint8Array(value), { writeType: 'withoutResponse' });
-          },
-          writeValueWithResponse: async (value) => {
-            await BleClient.write(this.id, service.uuid, characteristic.uuid, 
-              new Uint8Array(value), { writeType: 'withResponse' });
-          },
-          writeValue: async (value) => {
-            await BleClient.write(this.id, service.uuid, characteristic.uuid, 
-              new Uint8Array(value));
-          },
-          properties: {
-            writeWithoutResponse: characteristic.properties?.writeWithoutResponse,
-            write: characteristic.properties?.write
-          }
-        };
-      }
+      connected: true,
+      device: this,
+      getPrimaryService: async (uuid) => {
+        const found = serviceObjects.find((s) => sameUuid(s.uuid, uuid));
+        if (!found) throw new Error(`Service ${uuid} not found`);
+        return found;
+      },
+      getPrimaryServices: async () => serviceObjects
     };
   }
+
+  addEventListener(type, callback) {
+    if (type === 'gattserverdisconnected') this._listeners.add(callback);
+  }
+
+  removeEventListener(type, callback) {
+    if (type === 'gattserverdisconnected') this._listeners.delete(callback);
+  }
+
+  /** Lets the native disconnect event drive the Web Bluetooth-style callback. */
+  _notifyDisconnected() {
+    for (const cb of this._listeners) {
+      try { cb({ type: 'gattserverdisconnected', target: this }); } catch (_) {}
+    }
+  }
+}
+
+/** Devices already known to the native layer, keyed by device id. */
+const knownDevices = new Map();
+
+/** Bridges the plugin's global 'disconnected' event onto per-device listeners. */
+let disconnectBridgeInstalled = false;
+
+async function installDisconnectBridge() {
+  if (disconnectBridgeInstalled) return;
+  disconnectBridgeInstalled = true;
+  const client = await loadBleClient();
+  await client.addListener('disconnected', (data) => {
+    const device = knownDevices.get(data?.deviceId);
+    if (device) device._notifyDisconnected();
+  });
 }
 
 const bluetoothPolyfill = {
-  requestDevice: async (options) => {
-    await BleClient.initialize();
-    
-    const request = {
-      services: options.filters?.map(f => f.services).flat() || [],
-      name: options.filters?.find(f => f.namePrefix)?.namePrefix
-    };
-    
-    const device = await BleClient.requestDevice(request);
-    const bluetoothDevice = new BluetoothDevice(device.deviceId, device.name);
-    connectedDevices.set(device.deviceId, bluetoothDevice);
-    return bluetoothDevice;
+  get availability() {
+    return { value: true };
   },
-  
-  getDevices: async () => {
-    await BleClient.initialize();
-    const devices = await BleClient.getConnectedDevices();
-    return devices.map(d => new BluetoothDevice(d.deviceId, d.name));
+
+  async requestDevice(options = {}) {
+    const client = await loadBleClient();
+    await client.initialize();
+    await installDisconnectBridge();
+
+    // Web Bluetooth filters accept either service UUIDs or a name prefix.
+    // The native chooser filters by service list and a single name prefix,
+    // so the widest set of names is requested and filtered in JS afterwards.
+    const filters = options.filters || [];
+    const services = [];
+    const namePrefixes = [];
+    for (const f of filters) {
+      if (f.services) {
+        for (const s of f.services) {
+          if (s && !services.some((x) => sameUuid(x, s))) services.push(s);
+        }
+      }
+      if (f.namePrefix) namePrefixes.push(f.namePrefix);
+    }
+
+    const request = {};
+    if (services.length) request.services = services;
+    if (!options.acceptAllDevices && namePrefixes.length) request.namePrefix = namePrefixes[0];
+
+    const device = await client.requestDevice(request);
+    if (!device?.deviceId) throw new Error('No Bluetooth device selected');
+
+    // If several name prefixes are wanted, the native chooser only honours one.
+    // Accept the picked device when it matches any requested prefix.
+    if (namePrefixes.length && device.name &&
+        !namePrefixes.some((p) => device.name.startsWith(p))) {
+      throw new Error(`"${device.name}" does not match this printer type`);
+    }
+
+    const btDevice = new NativeBluetoothDevice(device.deviceId, device.name);
+    knownDevices.set(device.deviceId, btDevice);
+    return btDevice;
+  },
+
+  async getDevices() {
+    const client = await loadBleClient();
+    await client.initialize();
+    await installDisconnectBridge();
+    try {
+      const result = await client.getConnectedDevices({ services: [] });
+      const devices = result?.devices || [];
+      return devices.map((d) => {
+        if (!knownDevices.has(d.deviceId)) {
+          knownDevices.set(d.deviceId, new NativeBluetoothDevice(d.deviceId, d.name));
+        }
+        return knownDevices.get(d.deviceId);
+      });
+    } catch (_) {
+      return [];
+    }
+  },
+
+  async forgetDevice(deviceId) {
+    knownDevices.delete(deviceId);
   }
 };
 
-// Install the polyfill if Capacitor is detected
-if (window.Capacitor) {
-  window.navigator.bluetooth = bluetoothPolyfill;
+/**
+ * Installs the polyfill. Called by app.js when Capacitor is present.
+ * `navigator.bluetooth` is a read-only getter on some engines, so the
+ * property is redefined defensively.
+ */
+export function installBluetoothPolyfill() {
+  if (!window.Capacitor) return false;
+  try {
+    Object.defineProperty(window.navigator, 'bluetooth', {
+      configurable: true,
+      enumerable: true,
+      get: () => bluetoothPolyfill
+    });
+    return true;
+  } catch (_) {
+    try {
+      window.navigator.bluetooth = bluetoothPolyfill;
+      return true;
+    } catch (__) {
+      return false;
+    }
+  }
 }
+
+/** True when the running app is the native build. */
+export function isNativeApp() {
+  return !!window.Capacitor?.isNativePlatform?.();
+}
+
+export { bluetoothPolyfill };

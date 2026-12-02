@@ -18,7 +18,7 @@ semantics are documented in **[docs/FEATURES.md](docs/FEATURES.md)**.
 ## Project Structure
 
 ```
-glyphs-web/
+wonderful-app/
 ├── index.html          # Main app shell
 ├── manifest.webmanifest # PWA manifest
 ├── assets/             # App icons and images
@@ -31,20 +31,41 @@ glyphs-web/
 │   │   ├── printer.js # ESC/POS + TSPL, halftoning, BLE/SPP transport
 │   │   ├── templates.js # Template model and rendering
 │   │   ├── handwriting.js # Stroke engine, hand storage, layout
-│   │   ├── hand-alphabet.js # Built-in "Glyphs Hand" alphabet
+│   │   ├── hand-alphabet.js # Built-in "Wonderful Hand" alphabet
 │   │   ├── hand-capture.js # Guided handwriting recorder
+│   │   ├── ble-capacitor.js # Web Bluetooth polyfill for the native build
+│   │   ├── ocr.js     # OCR abstraction (TextDetector / native Vision)
 │   │   └── selftest.html # Browser integration tests (handwriting + print)
 │   └── icons/         # SVG icons
+├── scripts/
+│   └── apply_permissions.py # Adds iOS privacy strings to Info.plist
 ├── tools/             # Build tools (icon generator)
-└── serve.js           # Local dev server
+├── serve.js           # Local dev server
+└── capacitor.config.json # Capacitor (native iOS wrapper) configuration
 ```
+
+## iOS App
+
+The same codebase ships as a native iOS app. GitHub Actions builds an unsigned
+`WonderfulApp.ipa` on a macOS runner — no Mac required.
+
+- **Build**: push to `main`, then download the `WonderfulApp-ipa` artifact from
+  the Actions run page.
+- **BLE printing**: Safari has no Web Bluetooth, so `src/js/ble-capacitor.js`
+  maps the printer transport onto the `@capacitor-community/bluetooth-le`
+  plugin (CoreBluetooth) in the native build.
+- **Install**: sign the IPA with a free Apple ID via SideStore / AltStore.
+  The signature expires every 7 days and must be refreshed.
+
+Full details in **[README-CAPACITOR.md](README-CAPACITOR.md)** and
+**[sideload-guide.md](sideload-guide.md)**.
 
 ## Development
 
 ### Start the Dev Server
 
 ```bash
-cd glyphs-web
+cd wonderful-app
 node serve.js
 ```
 
@@ -64,15 +85,22 @@ The app will be available at:
 ### Tests
 
 ```bash
-node test.mjs
+npm test           # file layout, routes, icons, ESC/POS framing, dithering, gestures
+npm run test:ble   # Web Bluetooth polyfill (native build)
+npm run test:all   # both
 ```
 
-Checks file layout, routes, icons, ESC/POS framing, the dithering stage and
-swipe gesture recognition.
+`node test.mjs` checks file layout, routes, icons, ESC/POS framing, the
+dithering stage and swipe gesture recognition.
 The browser test pages at `/src/js/selftest.html` and `/src/js/capturetest.html`
 cover handwriting storage, import/export, partial-hand fallback, hand/typeface
 switching, dithered ink coverage, TSPL framing, and a synthetic pointer
 recording that exercises capture → normalise → save → render.
+
+`test-ble-polyfill.mjs` stubs the Capacitor BLE plugin and verifies that the
+polyfill exposes the Web Bluetooth surface `printer.js` depends on, that
+writes reach the native layer with the right write type, that notifications
+arrive as `DataView` values, and that disconnect events are bridged.
 
 ### Generate Icons
 
@@ -85,7 +113,7 @@ node tools/make-icons.mjs
 For reverse engineering analysis and screenshot comparison:
 1. Visit the test routes above
 2. Use REA's browser capture functionality to analyze the UI
-3. Compare with the original Glyphs Pro app for design verification
+3. Compare against the reference app for design verification
 
 ## Technical Details
 
@@ -189,7 +217,7 @@ Both can be hidden from Home under **Settings → Modes**.
 
 ### Input Modes
 
-The mode tiles match the public Glyphs Pro feature list plus the Magic Square
+The mode tiles match the published feature list plus the Magic Square
 and Clock features. Modes can be hidden individually under Settings → Modes;
 hidden modes are removed from Home immediately.
 
@@ -243,20 +271,22 @@ similar shapes such as B and 8 or D and 0.
 - iOS native controls and interactions
 - Responsive layout for mobile devices
 
-## Browser Support
+## Platform Support
 
-- Chrome/Edge (Web Bluetooth, Web Serial, Voice, Eyes where `TextDetector` exists)
-- Safari / iOS (PWA, printing over Web Bluetooth where available; no Web Serial
-  SPP, no Web Speech recognition, no `TextDetector`)
-- Other modern browsers with limited functionality
+| Target | Bluetooth | Voice | Eyes (OCR) | Notes |
+| --- | --- | --- | --- | --- |
+| Chrome / Edge (desktop, Android) | Web Bluetooth | Web Speech | `TextDetector` | Full feature set |
+| Safari (iOS/macOS web) | none | none | none | Use the native app or Bluefy |
+| **Native iOS app** | CoreBluetooth via plugin | native speech plugin | pending Vision plugin | Fullscreen, no browser chrome |
+| Bluefy on iOS | Web Bluetooth | limited | none | Free browser fallback |
 
 Known web limitations: classic Bluetooth SPP printers need a USB/serial bridge
 because Safari does not expose SPP; Voice and Eyes depend on browser APIs; the
 native passcode lock, multiple simultaneous printers, playlist auto-advance and
-the full native template designer are not replicated. **For BLE printing on
-iPhone/iPad, open the site in the free Bluefy browser** (Safari has no Web
-Bluetooth API); the app includes setup steps under Settings → Printing on iPhone
-/ iPad. Details and workarounds are in [docs/FEATURES.md](docs/FEATURES.md).
+the full native template designer are not replicated. **In the native iOS app,
+BLE printing works directly** — the polyfill maps the Web Bluetooth calls onto
+CoreBluetooth. Details are in [README-CAPACITOR.md](README-CAPACITOR.md) and
+[docs/FEATURES.md](docs/FEATURES.md).
 
 ## Note
 

@@ -5,23 +5,27 @@
   "main": "index.html",
   "scripts": {
     "build": "npm run copy:www",
-    "copy:www": "mkdir -p www && cp -r index.html manifest.webmanifest assets src www/",
-    "cap:sync": "npx cap sync",
-    "test": "node test.mjs"
+    "copy:www": "rm -rf www && mkdir -p www && cp -r index.html manifest.webmanifest assets src www/",
+    "cap:sync": "npx cap sync ios",
+    "test": "node test.mjs",
+    "test:ble": "node --experimental-vm-modules test-ble-polyfill.mjs",
+    "test:all": "node test.mjs && npm run test:ble"
   },
-  "keywords": ["creative", "predictions", "thermal-printer", "pwa"],
+  "keywords": [
+    "creative",
+    "predictions",
+    "thermal-printer",
+    "pwa"
+  ],
   "author": "",
   "license": "MIT",
-  "devDependencies": {
-    "@capacitor/cli": "^7.0.0",
-    "@capacitor/core": "^7.0.0",
-    "@capacitor/ios": "^7.0.0",
-    "@capacitor-community/bluetooth-le": "^7.0.0",
-    "@capacitor-community/speech-recognition": "^7.0.0"
+  "dependencies": {
+    "@capacitor-community/bluetooth-le": "^8.4.0",
+    "@capacitor-community/speech-recognition": "^8.0.0",
+    "@capacitor/core": "^8.0.0"
   },
-  "capacitor": {
-    "ios": {
-      "minVersion": "14.0"
-    }
+  "devDependencies": {
+    "@capacitor/cli": "^8.0.0",
+    "@capacitor/ios": "^8.0.0"
   }
 }

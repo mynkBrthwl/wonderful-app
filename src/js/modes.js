@@ -1,5 +1,5 @@
 /* ═══════════════════════════════════════════════════════════
-   Input modes. One implementation per Glyphs Pro tile.
+   Input modes. One implementation per Home tile.
 
    Every mode produces values that feed a template and then the
    printer. Modes that are not supported by Safari degrade to a

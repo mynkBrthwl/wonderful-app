@@ -7,27 +7,81 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    # macOS runners ship Xcode preinstalled.
+    runs-on: macos-15
+
     steps:
-      - name: Checkout code
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Assemble app bundle
+      - name: Select Xcode
         run: |
-          mkdir -p Payload/WonderfulApp.app
-          cp -r index.html manifest.webmanifest assets src Payload/WonderfulApp.app/
-          cp ios/Info.plist Payload/WonderfulApp.app/Info.plist
+          sudo xcode-select -switch /Applications/Xcode_16.4.app
+          xcodebuild -version
 
-      - name: Create IPA
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Copy web assets
         run: |
-          cd Payload
-          zip -qr ../WonderfulApp.ipa .
-          cd ..
+          npm run copy:www
+          ls www/
+
+      - name: Add iOS platform
+        run: npx cap add ios
+
+      - name: Apply Info.plist permissions
+        run: |
+          python3 scripts/apply_permissions.py ios/App/App/Info.plist
+
+      - name: Sync Capacitor
+        run: npx cap sync ios
+
+      - name: Resolve Swift Package dependencies
+        run: |
+          # Capacitor 8 resolves plugins through Swift Package Manager, so the
+          # packages must be fetched before building.
+          cd ios/App
+          xcodebuild -resolvePackageDependencies \
+            -project App.xcodeproj \
+            -scheme App
+
+      - name: Build unsigned iOS app
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project ios/App/App.xcodeproj \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            | xcbeautify
+
+      - name: Package unsigned IPA
+        run: |
+          APP_PATH="build/Build/Products/Release-iphoneos/App.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "::error::App bundle not found at $APP_PATH"
+            find build -name "*.app" -maxdepth 6 || true
+            exit 1
+          fi
+          mkdir -p Payload
+          cp -r "$APP_PATH" Payload/
+          zip -qr WonderfulApp.ipa Payload
           ls -la WonderfulApp.ipa
-          unzip -l WonderfulApp.ipa | head -20
+          unzip -l WonderfulApp.ipa | head -25
 
-      - name: Upload artifact
+      - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
-          name: wonderful-app-ipa
+          name: WonderfulApp-ipa
           path: WonderfulApp.ipa

@@ -136,7 +136,7 @@ function renderTemplates() {
     }, 'i');
     const main = h('div', { class: 'tpl-main', onclick: () => { state.activeTemplateId = t.id; window.location.hash = '#/preview'; } },
       h('div', { class: 'tpl-name' }, t.name),
-      h('div', { class: 'tpl-sub' }, `Glyphs icon: ${t.glyph} · Playlist Rank: ${t.playlistRank ?? 'Not Set'}`)
+      h('div', { class: 'tpl-sub' }, `Icon: ${t.glyph} · Playlist Rank: ${t.playlistRank ?? 'Not Set'}`)
     );
     const sw = toggle(t.enabled !== false, (v) => { t.enabled = v; });
     row.append(main, badge, sw);

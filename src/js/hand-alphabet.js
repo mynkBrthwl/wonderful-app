@@ -1,5 +1,5 @@
 /* ═══════════════════════════════════════════════════════════
-   BUILT-IN HAND ALPHABET ("Glyphs Hand")
+   BUILT-IN HAND ALPHABET ("Wonderful Hand")
 
    Single-stroke print handwriting, defined as centre-line
    polylines in glyph units:

@@ -12,7 +12,7 @@
    units, then appended as a variant of that character.
 
    Any character that is skipped keeps working: the renderer
-   falls back to the built-in Glyphs Hand for that glyph.
+   falls back to the built-in Wonderful Hand for that glyph.
    ═══════════════════════════════════════════════════════════ */
 
 import {
@@ -106,7 +106,7 @@ export function mountHandCapture(root, { existing = null, onDone, onCancel, star
 
     root.append(h('div', { class: 'hand-intro' },
       h('div', { class: 'hand-intro-mark' }, '✍'),
-      h('h2', {}, existing ? 'Add more of your hand' : 'Teach Glyphs your handwriting'),
+      h('h2', {}, existing ? 'Add more of your hand' : 'Teach Wonderful App your handwriting'),
       h('p', { class: 'hand-lead' },
         'Write each character in the box. Glyphs keeps your actual strokes and prints ' +
         'every prediction in your own hand — with a new variation each time.'),
@@ -119,7 +119,7 @@ export function mountHandCapture(root, { existing = null, onDone, onCancel, star
       h('p', { class: 'hint' },
         existing
           ? 'Recorded glyphs are added as extra variants. Skipping a glyph leaves the existing version.'
-          : 'You can stop at any time. Any glyph you skip is written with the built-in Glyphs Hand.'),
+          : 'You can stop at any time. Any glyph you skip is written with the built-in Wonderful Hand.'),
       h('div', { class: 'toolbar' },
         h('button', {
           class: 'pill-btn accent',

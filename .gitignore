@@ -1,5 +1,6 @@
 node_modules/
 www/
-*.ipa
+ios/
 Payload/
+*.ipa
 .DS_Store

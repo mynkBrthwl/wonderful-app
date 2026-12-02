@@ -30,7 +30,7 @@ export { BUILTIN_CHARS, BUILTIN_CHAR_LIST, CHAR_SETS, SPACE_ADV };
 
 export const BUILTIN_HAND = {
   id: 'builtin',
-  name: 'Glyphs Hand',
+  name: 'Wonderful Hand',
   builtin: true,
   chars: BUILTIN_CHARS,
   spaceAdv: SPACE_ADV

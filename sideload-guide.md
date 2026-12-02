@@ -1,35 +1,64 @@
-# Free iOS Sideloading Guide
+# Installing on your iPhone (free, no Mac needed)
 
-## Option 1: SideStore (recommended for Linux)
+The GitHub Actions build produces an **unsigned** `WonderfulApp.ipa`. It must be
+signed with your Apple ID before it can run. A free Apple ID works, but the
+signature expires every **7 days** and the app must be re-signed.
 
-1. **Install SideStore on your iPhone** from [SideStore.io](https://sidestore.io)
-2. **Generate pairing file** on Linux:
-   - Install `jitterbugpair` (check for Linux builds on GitHub)
-   - Run: `jitterbugpair --generate`
-   - Transfer the `.pair` file to your phone
-3. **In SideStore**: Settings → Pairing File → select the `.pair` file
-4. **Install the IPA**: SideStore → My Apps → "+" → select the `Glyphs.ipa` from GitHub Actions artifact
-5. **Enable Developer Mode**: Settings → Privacy & Security → Developer Mode → toggle on
-6. **Auto-refresh**: SideStore uses a local VPN to refresh apps in the background
+## Option 1 — SideStore (recommended)
 
-## Option 2: AltStore (needs Windows/Mac)
+SideStore can refresh apps on-device, which is the closest thing to a permanent
+install for free.
 
-1. **Install AltServer** on a Windows/Mac computer
-2. **Install AltStore** on your iPhone from altstore.io
-3. **Download the IPA** from GitHub Actions
-4. **Open in AltStore**: Share → "Copy to AltStore"
-5. **Weekly refresh**: Open AltStore → My Apps → tap "Refresh All"
+1. Install SideStore on the iPhone from [sidestore.io](https://sidestore.io).
+2. Create a pairing file. This normally needs a computer:
+   - **Windows/macOS**: use SideStore's built-in pairing helper, or
+     [jitterbugpair](https://github.com/jitterbugpair/jitterbugpair).
+   - **Linux**: build jitterbugpair from source, or use an online helper you
+     trust with an Apple ID you do not mind exposing to a third party.
+3. Transfer the `.pair` file to the phone (AirDrop, email, Files).
+4. In SideStore: **Settings → Pairing File** → select it.
+5. **My Apps → +** → pick the downloaded `WonderfulApp.ipa`.
+6. Turn on **Settings → Privacy & Security → Developer Mode**, then restart.
 
-## Option 3: Sideloadly (Windows/Mac)
+SideStore keeps the app alive by refreshing it over a local VPN while it is
+running. Keep the VPN refresh active if you want fewer manual steps.
 
-1. Download Sideloadly
-2. Connect iPhone
-3. Drag IPA into Sideloadly
-4. Enter your free Apple ID
-5. Install
+## Option 2 — AltStore (needs a Windows or Mac computer)
 
-## Notes
-- Free Apple ID allows 3 sideloaded apps max
-- Certificates expire every 7 days
-- SideStore can auto-refresh; others require manual weekly refresh
-- First install may require trusting the developer in Settings → General → Device Management
+1. Install [AltServer](https://altstore.io) on the computer.
+2. Install AltStore on the iPhone from altstore.io.
+3. Connect the iPhone by USB and run AltServer, then install AltStore.
+4. Download `WonderfulApp.ipa` from the GitHub Actions run page.
+5. Open the IPA on the phone → **Share → Copy to AltStore**.
+6. Every 7 days: open AltStore → **My Apps → Refresh All** with the computer
+   running AltServer on the same network.
+
+## Option 3 — Sideloadly (Windows or macOS)
+
+1. Download [Sideloadly](https://sideloadly.io).
+2. Connect the iPhone by USB and enter your Apple ID.
+3. Drag in `WonderfulApp.ipa` and start the install.
+
+## Limits of the free Apple ID
+
+| Limit | Value |
+| --- | --- |
+| Signature lifetime | 7 days |
+| Sideloaded apps | 3 |
+| App IDs per week | 10 |
+
+## Troubleshooting
+
+| Problem | Fix |
+| --- | --- |
+| "App verification failed" | Developer Mode is off, or the certificate expired. Re-sign and enable Developer Mode. |
+| "Unable to install" | Free Apple ID limit reached, or a signing error. Re-sign; check the installer's log. |
+| Bluetooth does not scan | The app needs the Bluetooth permission, and iOS 13+ requires a physical confirmation to grant it. |
+| Printer never appears | Confirm the printer is in BLE mode and advertising the `ff00` service. Use "Scan all devices" in the Printer screen if the name filter hides it. |
+
+## Keeping it permanent
+
+A paid Apple Developer Program membership ($99/year) signs builds for one year
+and allows ad-hoc distribution to your own registered device. The App Store is
+not required — and not recommended for this app, since it is an independent
+reimplementation and would likely be rejected as a copycat.
