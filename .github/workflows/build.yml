@@ -26,7 +26,11 @@ jobs:
           cache: 'npm'
 
       - name: Install dependencies
-        run: npm ci
+        run: |
+          npm ci
+          echo "--- installed capacitor packages ---"
+          ls node_modules/@capacitor/
+          ls node_modules/@capacitor-community/
 
       - name: Copy web assets
         run: |
@@ -40,7 +44,11 @@ jobs:
           python3 scripts/apply_permissions.py ios/App/App/Info.plist
 
       - name: Sync Capacitor
-        run: npx cap sync ios
+        run: |
+          set -o pipefail
+          npx cap sync ios 2>&1 | tee cap-sync.log
+          echo "--- native project ---"
+          ls ios/App/
 
       - name: Ensure a shared Xcode scheme exists
         run: |
