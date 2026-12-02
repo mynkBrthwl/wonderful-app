@@ -1,0 +1,99 @@
+name: Build iOS IPA
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Prepare web directory
+        run: |
+          mkdir -p www
+          cp -r index.html manifest.webmanifest assets src www/
+          ls -la www/
+
+      - name: Initialize Capacitor
+        run: |
+          npx cap init "Wonderful App" "com.yourname.wonderfulapp" --web-dir=www
+          npx cap add ios
+
+      - name: Manual iOS permissions setup
+        run: |
+          # Create a script to add permissions
+          cat > add_permissions.py << 'EOF'
+          import plistlib
+          import sys
+          
+          plist_file = "ios/App/App/Info.plist"
+          
+          try:
+              with open(plist_file, 'rb') as f:
+                  plist = plistlib.load(f)
+          except:
+              print("Error reading plist file")
+              sys.exit(1)
+          
+          # Add permissions
+          permissions = {
+              "NSBluetoothAlwaysUsageDescription": "Connect to thermal printer",
+              "NSCameraUsageDescription": "Scan and capture images",
+              "NSMicrophoneUsageDescription": "Voice input and audio recording",
+              "NSSpeechRecognitionUsageDescription": "Dictate predictions",
+              "NSPhotoLibraryUsageDescription": "Select images to print",
+              "UIViewControllerBasedStatusBarAppearance": False,
+              "UIStatusBarHidden": True
+          }
+          
+          for key, value in permissions.items():
+              if key not in plist:
+                  plist[key] = value
+          
+          with open(plist_file, 'wb') as f:
+              plistlib.dump(plist, f)
+          
+          print("Permissions added successfully")
+          EOF
+          
+          # Run the Python script
+          python3 add_permissions.py
+
+      - name: Sync Capacitor
+        run: npx cap sync ios
+
+      - name: Build iOS app
+        run: |
+          cd ios/App
+          xcodebuild build \
+            -workspace App.xcworkspace \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Package IPA
+        run: |
+          mkdir -p Payload
+          cp -r ios/App/build/Build/Products/Release-iphoneos/App.app Payload/
+          zip -qr WonderfulApp.ipa Payload
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WonderfulApp-ipa
+          path: WonderfulApp.ipa

@@ -34,122 +34,59 @@ jobs:
           cp -r index.html manifest.webmanifest assets src www/
           ls -la www/
 
-      - name: Install Capacitor iOS
-        run: npx cap add ios
-
-      - name: Verify Capacitor setup
-        run: npx cap ls
-
-      - name: Add iOS permissions
+      - name: Initialize Capacitor iOS
         run: |
-          mkdir -p ios/App/App
-          cat > ios/App/App/Info.plist << 'EOF'
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-            <key>CFBundleDevelopmentRegion</key>
-            <string>en</string>
-            <key>CFBundleExecutable</key>
-            <string>$(EXECUTABLE_NAME)</string>
-            <key>CFBundleIdentifier</key>
-            <string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
-            <key>CFBundleInfoDictionaryVersion</key>
-            <string>6.0</string>
-            <key>CFBundleName</key>
-            <string>$(PRODUCT_NAME)</string>
-            <key>CFBundlePackageType</key>
-            <string>APPL</string>
-            <key>CFBundleShortVersionString</key>
-            <string>1.0.0</string>
-            <key>CFBundleVersion</key>
-            <string>1</string>
-            <key>LSRequiresIPhoneOS</key>
-            <true/>
-            <key>UILaunchStoryboardName</key>
-            <string>LaunchScreen</string>
-            <key>UIRequiredDeviceCapabilities</key>
-            <array>
-              <string>armv7</string>
-            </array>
-            <key>UISupportedInterfaceOrientations</key>
-            <array>
-              <string>UIInterfaceOrientationPortrait</string>
-            </array>
-            <key>UISupportedInterfaceOrientations~ipad</key>
-            <array>
-              <string>UIInterfaceOrientationPortrait</string>
-            </array>
-            
-            <!-- Bluetooth -->
-            <key>NSBluetoothAlwaysUsageDescription</key>
-            <string>Connect to the thermal printer.</string>
-            
-            <!-- Camera (for Eyes mode) -->
-            <key>NSCameraUsageDescription</key>
-            <string>Scan and capture images.</string>
-            
-            <!-- Microphone (for Voice mode) -->
-            <key>NSMicrophoneUsageDescription</key>
-            <string>Voice input and audio recording.</string>
-            
-            <!-- Speech recognition -->
-            <key>NSSpeechRecognitionUsageDescription</key>
-            <string>Dictate predictions.</string>
-            
-            <!-- Photo library (for Image Print/Observing) -->
-            <key>NSPhotoLibraryUsageDescription</key>
-            <string>Select images to print.</string>
-            
-            <!-- Fullscreen -->
-            <key>UIViewControllerBasedStatusBarAppearance</key>
-            <false/>
-            <key>UIStatusBarHidden</key>
-            <true/>
-          </dict>
-          </plist>
-          EOF
+          # Remove existing ios directory if it exists
+          rm -rf ios
+          npx cap add ios
+          npx cap ls
+
+      - name: Add iOS permissions to Info.plist
+        run: |
+          # Add only the missing permissions without overwriting the entire file
+          PLIST_FILE="ios/App/App/Info.plist"
+          
+          # Bluetooth
+          /usr/libexec/PlistBuddy -c "Add :NSBluetoothAlwaysUsageDescription string 'Connect to thermal printer'" "$PLIST_FILE" || true
+          
+          # Camera
+          /usr/libexec/PlistBuddy -c "Add :NSCameraUsageDescription string 'Scan and capture images'" "$PLIST_FILE" || true
+          
+          # Microphone
+          /usr/libexec/PlistBuddy -c "Add :NSMicrophoneUsageDescription string 'Voice input and audio recording'" "$PLIST_FILE" || true
+          
+          # Speech recognition
+          /usr/libexec/PlistBuddy -c "Add :NSSpeechRecognitionUsageDescription string 'Dictate predictions'" "$PLIST_FILE" || true
+          
+          # Photo library
+          /usr/libexec/PlistBuddy -c "Add :NSPhotoLibraryUsageDescription string 'Select images to print'" "$PLIST_FILE" || true
+          
+          # Fullscreen
+          /usr/libexec/PlistBuddy -c "Add :UIViewControllerBasedStatusBarAppearance bool false" "$PLIST_FILE" || true
+          /usr/libexec/PlistBuddy -c "Add :UIStatusBarHidden bool true" "$PLIST_FILE" || true
 
       - name: Sync Capacitor
         run: npx cap sync ios
 
-      - name: Debug - List iOS directory
-        run: ls -la ios/ || true
-
       - name: Install Pods
         run: |
           cd ios/App
-          pod install || (pod repo update && pod install)
+          pod install
 
-      - name: Build iOS archive
+      - name: Build iOS app
         run: |
-          # Check if workspace exists, if not create it
-          if [ ! -f "ios/App/App.xcworkspace" ]; then
-            xcodebuild -project ios/App/App.xcodeproj -list
-          fi
-          
-          xcodebuild -workspace ios/App/App.xcworkspace \
+          xcodebuild build \
+            -workspace ios/App/App.xcworkspace \
             -scheme App \
             -configuration Release \
             -sdk iphoneos \
-            -archivePath build/App.xcarchive archive \
-            CODE_SIGNING_ALLOWED=NO || \
-          xcodebuild -project ios/App/App.xcodeproj \
-            -scheme App \
-            -configuration Release \
-            -sdk iphoneos \
-            -archivePath build/App.xcarchive archive \
+            -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO
 
-      - name: Package unsigned IPA
+      - name: Package IPA
         run: |
           mkdir -p Payload
-          if [ -d "build/App.xcarchive/Products/Applications/App.app" ]; then
-            cp -r build/App.xcarchive/Products/Applications/App.app Payload/
-          else
-            # Fallback: try to find the app bundle
-            find build -name "App.app" -exec cp -r {} Payload/ \;
-          fi
+          cp -r build/Build/Products/Release-iphoneos/App.app Payload/
           zip -qr WonderfulApp.ipa Payload
 
       - name: Verify IPA

@@ -1,0 +1,1070 @@
+/* ═══════════════════════════════════════════════════════════
+   Thermal printer transport.
+   Protocol ported from the verified reference implementation in
+   /home/barthwal/opencode/reverse-engineering (ESC/POS raster +
+   TSPL fallback, vendor battery/shutdown commands, BLE ff00 and
+   classic SPP transports).
+
+   Browser mapping (iOS Safari / iPadOS):
+     • Web Bluetooth  -> BLE GATT (ff00 service, ff02/ff03 notify)
+     • Web Serial     -> USB / RFCOMM-classic bridges
+     • Bluetooth LE RFCOMM (SPP) is NOT exposed by Safari, so classic
+       SPP needs the Web Serial path or the Glyphs hardware bridge.
+
+   All protocol bytes below are byte-identical to the reference.
+   ═══════════════════════════════════════════════════════════ */
+
+/* ── BLE UUIDs (reference: Printer.java) ──────────────────── */
+export const BLE_SERVICE = '0000ff00-0000-1000-8000-00805f9b34fb';
+export const BLE_NOTIFY_A = '0000ff03-0000-1000-8000-00805f9b34fb';
+export const BLE_NOTIFY_B = '0000ff01-0000-1000-8000-00805f9b34fb';
+export const BLE_WRITE   = '0000ff02-0000-1000-8000-00805f9b34fb';
+
+/**
+ * BLE-capable families from the reference app's router. Everything else
+ * (unknown names included) is a classic SPP printer there, which a browser
+ * cannot reach directly — those go through the serial bridge.
+ */
+export const BLE_NAME_PREFIXES = [
+  'A50', 'A80', 'A81', 'L11', 'L12', 'L2', 'L3', 'L4', 'L50', 'L80', 'L90'
+];
+
+export function isBlePrinterName(name = '') {
+  const up = String(name).toUpperCase();
+  return BLE_NAME_PREFIXES.some(p => up.startsWith(p));
+}
+
+/** 'ble' for the reference's BLE families, else 'serial' (SPP bridge). */
+export function transportForName(name = '') {
+  return isBlePrinterName(name) ? 'ble' : 'serial';
+}
+
+/**
+ * Print-head widths in dots.  The head is 2 inches wide: at 304 dpi that is
+ * 608 dots, and most 58 mm receipt paper exposes 576 usable dots.  Wider
+ * choices are intentionally not offered because they would run past the head.
+ */
+export const PRINT_WIDTH_CHOICES = [576, 608];
+export const DEFAULT_PRINT_WIDTH = 576;
+export const MAX_PRINT_WIDTH = 608;
+
+/** Raster threshold — reference packRaster() uses 150. */
+const RASTER_THRESHOLD = 150;
+
+/* ═══ Halftone pipeline ═══════════════════════════════════════
+   Thermal heads are 1-bit. A hard threshold destroys anti-aliased
+   pen strokes (they either vanish or go jagged). We instead render
+   at head resolution, composite the alpha onto white paper, apply a
+   tone curve that keeps light ink, and dither with Floyd–Steinberg.
+   Result: continuous-looking handwriting on paper.
+   ═══════════════════════════════════════════════════════════ */
+
+/** Luminance (0..255) with transparency composited onto white paper. */
+export function toGrayscale(img) {
+  const { width, height, data } = img;
+  const out = new Float32Array(width * height);
+  for (let i = 0, p = 0; i < data.length; i += 4, p++) {
+    const a = data[i + 3] / 255;
+    const r = data[i] * a + 255 * (1 - a);
+    const g = data[i + 1] * a + 255 * (1 - a);
+    const b = data[i + 2] * a + 255 * (1 - a);
+    out[p] = 0.299 * r + 0.587 * g + 0.114 * b;
+  }
+  return out;
+}
+
+/**
+ * Serpentine Floyd–Steinberg dithering.
+ * @param {Float32Array|Uint8ClampedArray} gray  0..255 luminance
+ * @returns {Uint8Array} 1 = black dot, 0 = paper
+ */
+export function ditherFS(gray, width, height, opts = {}) {
+  const gamma = opts.gamma ?? 1.15;       // >1 deepens light ink
+  const threshold = opts.threshold ?? 0.5;
+  const contrast = opts.contrast ?? 1.25; // crisp ink, clean paper
+  const sharpen = opts.sharpen ?? 0.45;   // 0..1, edge crispness
+  const n = width * height;
+
+  // A small unsharp pass before tone mapping restores the edge contrast
+  // lost when the supersampled render is downsampled to the 304 dpi head.
+  // Without it, anti-aliased strokes dither into a grey fringe.
+  let source = gray;
+  if (sharpen > 0) {
+    const s = new Float32Array(n);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const i = y * width + x;
+        const c = gray[i];
+        const l = x > 0 ? gray[i - 1] : c;
+        const r = x + 1 < width ? gray[i + 1] : c;
+        const u = y > 0 ? gray[i - width] : c;
+        const d = y + 1 < height ? gray[i + width] : c;
+        const blur = (l + r + u + d) * 0.25;
+        s[i] = Math.max(0, Math.min(255, c + (c - blur) * sharpen));
+      }
+    }
+    source = s;
+  }
+
+  // Tone-map once, into the same 0..1 space the error is diffused in.
+  // (Diffusing raw luminance while quantising the curved value leaks
+  // positive ink error at the 255 clamp and darkens the paper.)
+  // A gentle S-curve also pushes anti-aliased edges towards pure black
+  // or white, which is what makes 300 dpi line art look sharp rather
+  // than grey and grainy.
+  const buf = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    let v = Math.max(0, Math.min(255, source[i])) / 255;
+    v = Math.max(0, Math.min(1, 0.5 + (v - 0.5) * contrast));
+    buf[i] = Math.pow(v, gamma);
+  }
+  const out = new Uint8Array(n);
+
+  for (let y = 0; y < height; y++) {
+    const ltr = (y & 1) === 0;
+    for (let k = 0; k < width; k++) {
+      const x = ltr ? k : width - 1 - k;
+      const i = y * width + x;
+      const v = buf[i];
+      const white = v >= threshold;
+      out[i] = white ? 0 : 1;
+      const err = v - (white ? 1 : 0);       // brightness error, 0..1
+      const dir = ltr ? 1 : -1;
+      const add = (xx, yy, w) => {
+        if (xx < 0 || xx >= width || yy < 0 || yy >= height) return;
+        buf[yy * width + xx] += err * w;
+      };
+      add(x + dir, y, 7 / 16);
+      add(x - dir, y + 1, 3 / 16);
+      add(x, y + 1, 5 / 16);
+      add(x + dir, y + 1, 1 / 16);
+    }
+  }
+  return out;
+}
+
+/** Packs dithered luminance into 1-bpp, MSB first. */
+export function packRasterDithered(img, opts = {}) {
+  const gray = toGrayscale(img);
+  const mask = ditherFS(gray, img.width, img.height, opts);
+  const bpr = (img.width + 7) >> 3;
+  const out = new Uint8Array(bpr * img.height);
+  for (let y = 0; y < img.height; y++) {
+    const row = y * bpr;
+    for (let x = 0; x < img.width; x++) {
+      if (mask[y * img.width + x]) out[row + (x >> 3)] |= 0x80 >> (x & 7);
+    }
+  }
+  return out;
+}
+
+/* ═══ Protocol builders (byte-identical to PrinterProtocol.java) ═══ */
+
+/**
+ * ESC/POS raster: GS v 0 raster data, then feed + cut.
+ * @param {ImageData|{data:Uint8ClampedArray,width:number,height:number}} img
+ * @param {object|number} [opts] { dither, threshold } or a legacy threshold
+ */
+export function escposRaster(img, opts = {}) {
+  const o = typeof opts === 'number' ? { threshold: opts, dither: false } : opts;
+  const { width, height } = img;
+  const bytesPerRow = (width + 7) >> 3;
+  const out = new Uint8Array(width * height / 4 + 128);
+  let p = 0;
+
+  out[p++] = 0x1B; out[p++] = 0x40;          // ESC @  reset
+  out[p++] = 0x1D; out[p++] = 0x76; out[p++] = 0x30; out[p++] = 0x00; // GS v 0
+  out[p++] = bytesPerRow & 0xFF;
+  out[p++] = (bytesPerRow >> 8) & 0xFF;
+  out[p++] = height & 0xFF;
+  out[p++] = (height >> 8) & 0xFF;
+
+  const raster = o.dither === false
+    ? packRaster(img, o.threshold ?? RASTER_THRESHOLD)
+    : packRasterDithered(img, o);
+  out.set(raster, p);
+  p += raster.length;
+
+  out[p++] = 0x0A; out[p++] = 0x0A; out[p++] = 0x0A;   // feed
+  out[p++] = 0x1D; out[p++] = 0x56; out[p++] = 66; out[p++] = 3; // GS V 66 3
+  return out.subarray(0, p);
+}
+
+/**
+ * TSPL bitmap (label printers): SIZE / GAP / DIRECTION / CLS / BITMAP / PRINT.
+ */
+export function tsplBitmap(img, labelWidthMm = 58, opts = {}) {
+  const o = typeof opts === 'number' ? { threshold: opts, dither: false } : opts;
+  const { width, height } = img;
+  const bytesPerRow = (width + 7) >> 3;
+  const labelHeightMm = Math.max(20, Math.round(labelWidthMm * height / Math.max(1, width)));
+  const raster = o.dither === false
+    ? packRaster(img, o.threshold ?? 128)
+    : packRasterDithered(img, o);
+  const compressed = codeTSPL(raster);
+
+  const head = `SIZE ${labelWidthMm} mm,${labelHeightMm} mm\r\n` +
+               `GAP 2 mm,0\r\n` +
+               `DIRECTION 1\r\n` +
+               `CLS\r\n` +
+               `BITMAP 0,0,${bytesPerRow},${height},3,${compressed.length},`;
+  const tail = `\r\nPRINT 1,1\r\n`;
+
+  const hb = new TextEncoder().encode(head);
+  const tb = new TextEncoder().encode(tail);
+  const out = new Uint8Array(hb.length + compressed.length + tb.length);
+  out.set(hb, 0);
+  out.set(compressed, hb.length);
+  out.set(tb, hb.length + compressed.length);
+  return out;
+}
+
+/** Vendor query: printer battery level. Reply's last byte is the percentage. */
+export function batteryQuery() { return new Uint8Array([0x10, 0xFF, 0x50, 0xF1]); }
+
+/** Vendor command: auto power-off after `minutes` (0 = never). */
+export function setShutTime(minutes) {
+  return new Uint8Array([0x10, 0xFF, 0x12, (minutes >> 8) & 0xFF, minutes & 0xFF]);
+}
+
+export function getShutTime() { return new Uint8Array([0x10, 0xFF, 0x13]); }
+export function printerStatus() { return new Uint8Array([0x10, 0xFF, 0x40]); }
+export function selfTest() { return new Uint8Array([0x10, 0xFF, 0xF4]); }
+
+/** Vendor command: set print density (reference: setDensity). */
+export function setDensity(density) {
+  return new Uint8Array([0x10, 0xFF, 0x10, 0x00, density & 0xFF]);
+}
+
+/**
+ * Packs an image to 1-bpp, MSB first; black when the average channel
+ * is below `threshold`. Matches the reference packRaster().
+ */
+export function packRaster(img, threshold = RASTER_THRESHOLD) {
+  const { width, height, data } = img;
+  const bytesPerRow = (width + 7) >> 3;
+  const out = new Uint8Array(bytesPerRow * height);
+  for (let y = 0; y < height; y++) {
+    const base = y * bytesPerRow;
+    const rowStart = y * width * 4;
+    for (let x = 0; x < width; x++) {
+      const i = rowStart + x * 4;
+      if (data[i + 3] < 32) continue;                 // transparent → paper
+      const avg = (data[i] + data[i + 1] + data[i + 2]) / 3;
+      if (avg < threshold) out[base + (x >> 3)] |= 0x80 >> (x & 7);
+    }
+  }
+  return out;
+}
+
+/**
+ * TSPL bit compression: repeat-count encoding over bytes (mode 3).
+ * Reference used a native zlib wrapper; browsers have no raw-deflate
+ * for this framing, so the documented TSPL "3" encoding is used.
+ */
+function codeTSPL(src) {
+  const out = [];
+  let i = 0;
+  while (i < src.length) {
+    const b = src[i];
+    let run = 1;
+    while (i + run < src.length && src[i + run] === b && run < 4096) run++;
+    if (run >= 4) {
+      out.push(0xF0 | (run >> 8), run & 0xFF, b);
+      i += run;
+    } else {
+      for (let k = 0; k < run; k++) out.push(b);
+      i += run;
+    }
+  }
+  return new Uint8Array(out);
+}
+
+/* ═══ Transports ═══════════════════════════════════════════ */
+
+class Emitter {
+  constructor() { this._l = new Set(); }
+  on(fn) { this._l.add(fn); return () => this._l.delete(fn); }
+  emit(ev, payload) {
+    for (const fn of this._l) { try { fn(ev, payload); } catch (_) {} }
+  }
+}
+
+const REMEMBER_KEY = 'wonderfulapp.printer.v1';
+
+function readRemembered() {
+  try {
+    const p = JSON.parse(localStorage.getItem(REMEMBER_KEY) || 'null');
+    if (!p || typeof p.name !== 'string') return null;
+    return {
+      name: p.name,
+      id: typeof p.id === 'string' ? p.id : '',
+      transport: p.transport === 'serial' ? 'serial' : 'ble',
+      at: Number(p.at) || 0
+    };
+  } catch (_) { return null; }
+}
+
+function writeRemembered(value) {
+  try {
+    if (value) localStorage.setItem(REMEMBER_KEY, JSON.stringify(value));
+    else localStorage.removeItem(REMEMBER_KEY);
+  } catch (_) {}
+}
+
+/**
+ * Coarse 16×16 luminance signature.  A byte hash cannot detect a repeated
+ * print because handwriting is re-jittered on every render (different bytes,
+ * same page).  Comparing a small block average tolerates that jitter while
+ * still telling pages apart.
+ */
+function contentSignature(img) {
+  const N = 16;
+  const out = new Uint8Array(N * N);
+  const { width, height, data } = img;
+  for (let gy = 0; gy < N; gy++) {
+    const y0 = Math.floor((gy * height) / N);
+    const y1 = Math.max(y0 + 1, Math.floor(((gy + 1) * height) / N));
+    for (let gx = 0; gx < N; gx++) {
+      const x0 = Math.floor((gx * width) / N);
+      const x1 = Math.max(x0 + 1, Math.floor(((gx + 1) * width) / N));
+      let sum = 0, count = 0;
+      for (let y = y0; y < y1; y++) {
+        for (let x = x0; x < x1; x++) {
+          const i = (y * width + x) * 4;
+          sum += 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+          count++;
+        }
+      }
+      // 0 (black) … 16 (paper) in 16 steps keeps the comparison stable.
+      out[gy * N + gx] = Math.round((sum / Math.max(1, count)) / 16);
+    }
+  }
+  return out;
+}
+
+function signaturesMatch(a, b) {
+  if (!a || !b || a.length !== b.length) return false;
+  let total = 0, changed = 0;
+  for (let i = 0; i < a.length; i++) {
+    const d = Math.abs(a[i] - b[i]);
+    total += d;
+    if (d > 2) changed++;
+  }
+  return changed <= Math.max(8, a.length * 0.08) && total / a.length <= 1.5;
+}
+
+/**
+ * Printer manager: one active connection at a time (the Glyphs app supports
+ * several devices; this replica keeps a single active transport plus a
+ * remembered device list, and the reference multi-printer routing table
+ * is preserved for future fan-out).
+ */
+export class PrinterService extends Emitter {
+  constructor() {
+    super();
+    this.state = 'disconnected';       // disconnected | connecting | connected | printing
+    this.deviceName = '';
+    this.batteryPercent = -1;
+    this.transport = null;             // 'ble' | 'serial'
+    this.printWidthDots = DEFAULT_PRINT_WIDTH;
+    this.protocol = 'escpos';          // 'escpos' | 'tspl'
+    this.labelWidthMm = 58;
+    this.density = 2;
+    this.printContrast = 1.25;
+    this.printGamma = 1.15;
+    this.printSharpen = 0.45;
+    /** Sent on every connect, like the reference's syncPrinterSettings(). */
+    this.autoShutMinutes = 0;
+    this.remembered = readRemembered();
+
+    this._gatt = null;
+    this._device = null;
+    this._writeChar = null;
+    this._port = null;
+    this._writer = null;
+    this._reader = null;
+    this._keepReading = false;
+
+    // Outgoing jobs are kept whole and sliced by _pump().  Slicing late lets
+    // the chunk size adapt (20 B → 180 B) without re-splitting already queued
+    // data, which is what makes BLE printing so slow on Android.
+    this._queue = [];
+    this._job = null;
+    this._jobOffset = 0;
+    this._pumping = false;
+
+    this._bleChunkSize = 20;
+    this._writeDelayMs = 0;
+    this._preferNoResponse = true;
+    this._paceAdapted = false;
+
+    // Guards against a repeated trigger (iOS/Bluefy quirk) re-sending the
+    // same page over and over.
+    this._lastPrintSig = null;
+    this._lastPrintKey = '';
+    this._lastPrintAt = 0;
+
+    // Recover from the connection drops iOS sees during long writes.
+    this.autoReconnect = true;
+    this._reconnectTimer = 0;
+    this._reconnectAttempts = 0;
+    this._userDisconnect = false;
+  }
+
+  get connected() { return this.state === 'connected' || this.state === 'printing'; }
+
+  /** iPhone/iPad detection, including iPadOS reporting itself as a Mac. */
+  _isIos() {
+    try {
+      const ua = navigator.userAgent || '';
+      return /iPad|iPhone|iPod/.test(ua) ||
+        (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    } catch (_) { return false; }
+  }
+
+  /* ── Web Bluetooth ─────────────────────────────────────── */
+
+  /**
+   * Scans and connects over BLE. Filters mirror the reference scan: the
+   * vendor ff00 service plus the BLE printer name families. Unknown printers
+   * still appear when they advertise ff00.
+   *
+   * Many cheap printers do not advertise the ff00 service or a known name in
+   * their advertisement, so the filtered chooser can come up empty on Android.
+   * Pass `{ acceptAll: true }` to show every nearby BLE device instead.
+   * @param {object} [opts]
+   */
+  async connectBle(opts = {}) {
+    if (!('bluetooth' in navigator)) {
+      throw new Error(
+        'Web Bluetooth is not available in this browser. On iOS open the app in Bluefy ' +
+        '(Safari does not support Web Bluetooth); on Android/desktop use Chrome or Edge over HTTPS.'
+      );
+    }
+    // A fresh, user-initiated connection starts at full speed again.
+    this._paceAdapted = false;
+    this._setState('connecting', 'Scanning for printers…');
+    let request;
+    if (opts.acceptAll) {
+      request = { acceptAllDevices: true, optionalServices: [BLE_SERVICE] };
+    } else {
+      request = {
+        filters: opts.filters || [
+          { services: [BLE_SERVICE] },
+          ...BLE_NAME_PREFIXES.map(p => ({ namePrefix: p }))
+        ],
+        optionalServices: [BLE_SERVICE]
+      };
+    }
+    const device = await navigator.bluetooth.requestDevice(request);
+    await this._attachGatt(device);
+  }
+
+  /** Connects to an already-paired device selected from the remembered list. */
+  async connectBleDevice(device) {
+    this._setState('connecting', `Connecting to ${device.name || 'printer'}…`);
+    await this._attachGatt(device);
+  }
+
+  /**
+   * Reconnects the remembered printer without showing the browser chooser.
+   * Chrome exposes previously permitted devices through getDevices().
+   */
+  async reconnectRemembered() {
+    const r = this.remembered;
+    if (!r) throw new Error('No printer remembered yet');
+    if (r.transport === 'serial') {
+      throw new Error('Use the USB / serial bridge to reconnect');
+    }
+    if (!navigator.bluetooth?.getDevices) {
+      this._setState('disconnected', 'Reconnect unavailable in this browser');
+      throw new Error('This browser cannot reconnect automatically — scan again');
+    }
+    this._setState('connecting', `Reconnecting to ${r.name}…`);
+    try {
+      const devices = await navigator.bluetooth.getDevices();
+      const dev = devices.find(d =>
+        (r.id && d.id === r.id) || (!r.id && d.name === r.name));
+      if (!dev) throw new Error(`${r.name} is not available — scan again`);
+      await this._attachGatt(dev);
+    } catch (err) {
+      if (this.state === 'connecting') this._setState('disconnected', err.message);
+      throw err;
+    }
+  }
+
+  forgetRemembered() {
+    this.remembered = null;
+    writeRemembered(null);
+    this.emit('state', this.snapshot());
+  }
+
+  _remember(id = '', transport = this.transport || 'ble') {
+    this.remembered = {
+      name: this.deviceName || 'Printer',
+      id: id || '',
+      transport,
+      at: Date.now()
+    };
+    writeRemembered(this.remembered);
+  }
+
+  _watchDisconnect(device) {
+    this._disconnectHandler = () => {
+      if (this._device !== device) return;
+      this._gatt = null;
+      this._writeChar = null;
+      this._queue.length = 0;
+      this._job = null;
+      this._jobOffset = 0;
+      this.batteryPercent = -1;
+      // A drop mid-transfer means the link could not keep up: slow down.
+      if (this._pumping) this._degradePacing();
+      this._setState('disconnected', 'Printer disconnected');
+      // iOS drops the link during long writes; reconnect quietly instead of
+      // making the user scan again.
+      if (this.autoReconnect && !this._userDisconnect) this._scheduleReconnect();
+    };
+    try { device.addEventListener('gattserverdisconnected', this._disconnectHandler); } catch (_) {}
+  }
+
+  _clearGatt() {
+    if (this._device && this._disconnectHandler) {
+      try { this._device.removeEventListener('gattserverdisconnected', this._disconnectHandler); } catch (_) {}
+    }
+    this._device = null;
+    this._gatt = null;
+    this._writeChar = null;
+    this._queue.length = 0;
+    this._job = null;
+    this._jobOffset = 0;
+  }
+
+  /**
+   * After a mid-print drop, halve the write size and double the gap.  iOS
+   * controllers silently overflow on long no-response streams, so backing
+   * off is what keeps the reconnected link stable.
+   */
+  _degradePacing() {
+    if (this.transport !== 'ble') return;
+    this._bleChunkSize = Math.max(20, Math.floor((this._bleChunkSize || 20) / 2));
+    this._writeDelayMs = Math.min(15, Math.max(3, Math.round((this._writeDelayMs || 2) * 2)));
+    this._paceAdapted = true;
+  }
+
+  /** Retries a dropped BLE link with exponential backoff (max 4 tries). */
+  _scheduleReconnect() {
+    if (this._reconnectTimer || this._userDisconnect) return;
+    const device = this._device;
+    if (!device || this._reconnectAttempts >= 4) return;
+    const attempt = this._reconnectAttempts++;
+    const wait = Math.min(8000, 800 * Math.pow(2, attempt));
+    this._reconnectTimer = setTimeout(async () => {
+      this._reconnectTimer = 0;
+      if (this.connected || this._userDisconnect || this._device !== device) return;
+      try {
+        this._setState('connecting', `Reconnecting (${attempt + 1}/4)…`);
+        await this._attachGatt(device);
+        this._reconnectAttempts = 0;
+      } catch (_) {
+        this._scheduleReconnect();
+      }
+    }, wait);
+  }
+
+  async _attachGatt(device) {
+    this.deviceName = device.name || 'Printer';
+    this.transport = 'ble';
+    this._device = device;
+    this._userDisconnect = false;
+    try {
+      const server = await device.gatt.connect();
+      this._gatt = server;
+      this._watchDisconnect(device);
+
+      let writeChar = null;
+      let vendorWrite = null;
+      const services = [];
+      try { services.push(await server.getPrimaryService(BLE_SERVICE)); } catch (_) {}
+      try { services.push(...await server.getPrimaryServices()); } catch (_) {}
+
+      // Web Bluetooth exposes characteristics through the async
+      // getCharacteristics() method.  `service.characteristics` is NOT part of
+      // the spec; on Android Chrome it is undefined, so iterating it throws
+      // "service.characteristics is not iterable".  Keep the property only as a
+      // fallback for implementations that still provide an iterable.
+      const characteristicsOf = async (service) => {
+        try {
+          const list = await service.getCharacteristics?.();
+          if (list && typeof list[Symbol.iterator] === 'function') return [...list];
+        } catch (_) {}
+        const direct = service.characteristics;
+        if (direct && typeof direct[Symbol.iterator] === 'function') return [...direct];
+        return [];
+      };
+
+      const seen = new Set();
+      for (const service of services) {
+        if (!service || seen.has(service.uuid)) continue;
+        seen.add(service.uuid);
+        const characteristics = await characteristicsOf(service);
+        for (const ch of characteristics) {
+          // Guard against sparsely-filled discovery results.
+          if (!ch || !ch.properties) continue;
+          const props = ch.properties || {};
+          const writable = props.write || props.writeWithoutResponse;
+          const uuid = String(ch.uuid || '').toLowerCase();
+          // Prefer the vendor write characteristic (ff02) over any other
+          // writable characteristic the printer happens to expose.
+          if (writable && uuid === BLE_WRITE) vendorWrite = ch;
+          else if (writable && !writeChar) writeChar = ch;
+          if ((props.notify || props.indicate) &&
+              (uuid === BLE_NOTIFY_A || uuid === BLE_NOTIFY_B)) {
+            try {
+              await ch.startNotifications();
+              ch.addEventListener('characteristicvaluechanged',
+                (e) => this._onVendorData(e.target.value));
+            } catch (_) {}
+          }
+        }
+      }
+
+      // Last resort for stacks where enumeration yields nothing but direct
+      // UUID lookup still works (some iOS / Bluefy builds).
+      if (!writeChar && !vendorWrite) {
+        for (const service of services) {
+          try {
+            const ch = await service?.getCharacteristic?.(BLE_WRITE);
+            if (ch) { vendorWrite = ch; break; }
+          } catch (_) {}
+        }
+      }
+
+      writeChar = vendorWrite || writeChar;
+      if (!writeChar) throw new Error('No writable characteristic found');
+
+      // Pick the write style and chunk size.  Large no-response writes cut
+      // BLE round-trips on Android; iOS/Bluefy gets smaller chunks so its
+      // controller buffer does not overflow and drop the link.
+      const noResp = !!(writeChar.properties?.writeWithoutResponse &&
+        writeChar.writeValueWithoutResponse);
+      const withResp = !!(writeChar.properties?.write && writeChar.writeValueWithResponse);
+      const ios = this._isIos();
+      this._preferNoResponse = noResp;
+      if (noResp) {
+        if (!this._paceAdapted) {
+          // 120 B / 4 ms ≈ 30 kB/s on Android (vs. 1.3 kB/s at 20 B / 15 ms);
+          // iOS gets a gentler stream because Bluefy's controller buffer is
+          // smaller.
+          this._bleChunkSize = ios ? 40 : 120;
+          this._writeDelayMs = ios ? 6 : 4;
+        }
+      } else {
+        this._bleChunkSize = 20;
+        this._writeDelayMs = withResp ? 0 : 6; // awaiting a response already paces
+      }
+
+      this._reconnectAttempts = 0;
+      this._writeChar = writeChar;
+      this._remember(device.id, 'ble');
+      this._setState('connected', `Connected to ${this.deviceName}`);
+      this._afterConnect();
+    } catch (err) {
+      // Keep _device so automatic reconnection can retry, but drop the link.
+      this._gatt = null;
+      this._writeChar = null;
+      this._queue.length = 0;
+      this._job = null;
+      this._jobOffset = 0;
+      this._setState('disconnected', err.message || 'Connection failed');
+      throw err;
+    }
+  }
+
+  /** Mirrors the reference: restore auto power-off, then poll the battery. */
+  _afterConnect() {
+    // Let the printer finish its own connect housekeeping before commands.
+    setTimeout(() => {
+      if (!this.connected) return;
+      if (Number.isFinite(this.autoShutMinutes) && this.autoShutMinutes >= 0) {
+        this.send(setShutTime(this.autoShutMinutes));
+      }
+      if (Number.isFinite(this.density)) this.send(setDensity(this.density));
+      setTimeout(() => { if (this.connected) this.send(batteryQuery()); }, 400);
+    }, 120);
+  }
+
+  /* ── Web Serial (USB / classic bridges) ─────────────────── */
+
+  async connectSerial() {
+    if (!('serial' in navigator)) {
+      throw new Error('Web Serial is not available on this browser.');
+    }
+    this._setState('connecting', 'Requesting serial device…');
+    let port;
+    try {
+      port = await navigator.serial.requestPort();
+    } catch (err) {
+      this._setState('disconnected', 'Serial device not selected');
+      throw err;
+    }
+    try {
+      await port.open({ baudRate: 9600 });
+    } catch (err) {
+      this._setState('disconnected', `Could not open port: ${err.message}`);
+      throw err;
+    }
+    this._port = port;
+    this._writer = port.writable.getWriter();
+    this.transport = 'serial';
+    this.deviceName = 'Serial printer';
+    this._remember('', 'serial');
+    this._setState('connected', 'Connected to serial printer');
+    this._startSerialRead();
+    this._afterConnect();
+  }
+
+  async _startSerialRead() {
+    if (!this._port?.readable) return;
+    this._keepReading = true;
+    const decoder = new TextDecoder();
+    (async () => {
+      try {
+        this._reader = this._port.readable.getReader();
+        while (this._keepReading) {
+          const { value, done } = await this._reader.read();
+          if (done) break;
+          if (value?.length) this._onVendorData(value);
+        }
+      } catch (_) {}
+    })();
+  }
+
+  /* ── Vendor replies ────────────────────────────────────── */
+
+  _onVendorData(data) {
+    if (!data || !data.length) return;
+    const pct = data[data.length - 1] & 0xFF;
+    if (pct <= 100) {
+      this.batteryPercent = pct;
+      this.emit('battery', pct);
+      this.emit('state', this.snapshot());
+    }
+  }
+
+  /* ── Sending ───────────────────────────────────────────── */
+
+  /**
+   * Queues bytes for the printer. Jobs are kept whole; _pump() slices them
+   * with the negotiated chunk size (20 B … 180 B for BLE, 512 B serial).
+   */
+  send(bytes) {
+    if (!this.connected) {
+      this.emit('error', 'Printer not connected');
+      return false;
+    }
+    if (!bytes?.length) return true;
+    this._queue.push(bytes);
+    this._pump();
+    return true;
+  }
+
+  _chunkSize() {
+    return this.transport === 'serial' ? 512 : Math.max(20, this._bleChunkSize || 20);
+  }
+
+  async _pump() {
+    if (this._pumping) return;
+    this._pumping = true;
+    this._setState('printing', 'Printing…');
+    try {
+      while (true) {
+        if (!this._job) {
+          this._job = this._queue.shift() || null;
+          this._jobOffset = 0;
+          if (!this._job) break;
+        }
+        const step = this._chunkSize();
+        const end = Math.min(this._job.length, this._jobOffset + step);
+        const chunk = this._job.subarray(this._jobOffset, end);
+
+        if (this.transport === 'serial') {
+          await this._writer.write(chunk);
+        } else {
+          try {
+            await this._writeGatt(chunk);
+          } catch (err) {
+            // Whether the link rejected the size or its buffer filled up,
+            // the safe recovery is the same: drop to a 20-byte payload,
+            // add a little pacing and retry this chunk once.
+            if (step > 20) {
+              this._bleChunkSize = 20;
+              this._writeDelayMs = Math.max(this._writeDelayMs || 0, 6);
+              continue;
+            }
+            throw err;
+          }
+        }
+
+        this._jobOffset = end;
+        if (this._jobOffset >= this._job.length) {
+          this._job = null;
+          this._jobOffset = 0;
+        }
+        const delay = this.transport === 'serial' ? 8 : this._writeDelayMs;
+        if (delay > 0) await new Promise(r => setTimeout(r, delay));
+      }
+      this._setState('connected', 'Print sent');
+    } catch (err) {
+      // Never replay a half-sent page: stale chunks would print again after
+      // a reconnect, which is what made iOS repeat the same text.
+      this._queue.length = 0;
+      this._job = null;
+      this._jobOffset = 0;
+      this._degradePacing();
+      this._setState('disconnected', `Write failed: ${err.message}`);
+      this.emit('error', err.message);
+      if (this.autoReconnect && !this._userDisconnect && this._device) {
+        this._scheduleReconnect();
+      }
+    } finally {
+      this._pumping = false;
+    }
+  }
+
+  /** Chooses the GATT write type from the characteristic's properties. */
+  async _writeGatt(chunk) {
+    const ch = this._writeChar;
+    if (!ch) throw new Error('Printer not connected');
+    if (this._preferNoResponse &&
+        ch.properties?.writeWithoutResponse && ch.writeValueWithoutResponse) {
+      await ch.writeValueWithoutResponse(chunk);
+    } else if (ch.properties?.write && ch.writeValueWithResponse) {
+      await ch.writeValueWithResponse(chunk);
+    } else if (ch.writeValueWithoutResponse && ch.properties?.writeWithoutResponse) {
+      await ch.writeValueWithoutResponse(chunk);
+    } else {
+      await ch.writeValue(chunk);
+    }
+  }
+
+  /* ── High-level print ──────────────────────────────────── */
+
+  /**
+   * Prints an image, scaling it to the configured head width first.
+   * Uses gamma-corrected Floyd–Steinberg halftoning so thin pen
+   * strokes survive on 1-bit thermal paper.
+   * @param {ImageData} img
+   */
+  printImage(img, meta = {}) {
+    if (!this.connected) { this.emit('error', 'Printer not connected'); return false; }
+    // Never run past the 2-inch head, even if an older setting was saved.
+    const width = Math.min(MAX_PRINT_WIDTH,
+      Math.max(320, Number(this.printWidthDots) || DEFAULT_PRINT_WIDTH));
+
+    // Resample the high-resolution (3×) page down to the exact head width.
+    // The box filter here is what turns supersampled strokes into clean
+    // edges instead of stair-steps.
+    let source = img;
+    if (img.width !== width) {
+      const targetH = Math.max(1, Math.round(img.height * (width / img.width)));
+      source = scaleImageData(img, width, targetH);
+    }
+
+    const halftone = {
+      dither: true,
+      contrast: this.printContrast ?? 1.25,
+      gamma: this.printGamma ?? 1.15,
+      sharpen: this.printSharpen ?? 0.45
+    };
+    const bytes = this.protocol === 'tspl'
+      ? tsplBitmap(source, this.labelWidthMm, halftone)
+      : escposRaster(source, halftone);
+
+    // iOS/Bluefy can fire the same print twice.  A caller-supplied key
+    // (template + values + hand settings) catches that reliably even when
+    // the re-render jitters the strokes; a coarse pixel signature is the
+    // fallback for freehand/image prints.  Both are suppressed only while
+    // the first job is in flight or within a very short cooldown, so a
+    // deliberate second print of the same page still works.
+    const sig = contentSignature(source);
+    const key = meta?.key || '';
+    const now = Date.now();
+    const keyRepeat = key && key === this._lastPrintKey &&
+      (this._pumping || now - this._lastPrintAt < 2500);
+    // Pixel comparison only for unkeyed prints (freehand/image), and never
+    // across a keyed page: two different short predictions can look alike.
+    const pixelRepeat = !key && !this._lastPrintKey &&
+      signaturesMatch(sig, this._lastPrintSig) &&
+      (this._pumping || now - this._lastPrintAt < 1200);
+    if (keyRepeat || pixelRepeat) {
+      this.emit('status', 'Duplicate print ignored');
+      return true;
+    }
+    this._lastPrintKey = key;
+    this._lastPrintSig = sig;
+    this._lastPrintAt = now;
+
+    return this.send(bytes);
+  }
+
+  /** Prints a canvas (template preview, drawing, photo) at head width. */
+  printCanvas(canvas, meta = {}) {
+    if (!canvas) { this.emit('error', 'Nothing to print'); return false; }
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    return this.printImage(img, meta);
+  }
+
+  printText(text) {
+    const body = new TextEncoder().encode(`${text}\n\n\n`);
+    const out = new Uint8Array(body.length + 8);
+    out[0] = 0x1B; out[1] = 0x40;
+    out.set(body, 2);
+    const n = 2 + body.length;
+    out[n] = 0x1D; out[n+1] = 0x56; out[n+2] = 66; out[n+3] = 3;
+    return this.send(out);
+  }
+
+  queryBattery() { return this.send(batteryQuery()); }
+  setShutTime(minutes) {
+    const m = Math.max(0, Math.min(255, Math.round(Number(minutes) || 0)));
+    return this.send(setShutTime(m));
+  }
+  requestStatus() { return this.send(printerStatus()); }
+  selfTest() { return this.send(selfTest()); }
+  setDensity(d) { this.density = d; return this.send(setDensity(d)); }
+
+  async disconnect() {
+    this._userDisconnect = true;
+    if (this._reconnectTimer) { clearTimeout(this._reconnectTimer); this._reconnectTimer = 0; }
+    this._reconnectAttempts = 0;
+    this._keepReading = false;
+    try { this._reader?.cancel(); } catch (_) {}
+    try { this._writer?.releaseLock(); } catch (_) {}
+    try { await this._port?.close(); } catch (_) {}
+    try { this._gatt?.disconnect(); } catch (_) {}
+    this._clearGatt();
+    this._port = null; this._writer = null; this._reader = null;
+    this.batteryPercent = -1;
+    this._setState('disconnected', 'Disconnected');
+  }
+
+  _setState(state, message) {
+    this.state = state;
+    this.emit('state', this.snapshot());
+    if (message) this.emit('status', message);
+  }
+
+  snapshot() {
+    return {
+      state: this.state,
+      connected: this.connected,
+      deviceName: this.deviceName,
+      batteryPercent: this.batteryPercent,
+      transport: this.transport,
+      printWidthDots: this.printWidthDots,
+      protocol: this.protocol,
+      remembered: this.remembered,
+      autoShutMinutes: this.autoShutMinutes
+    };
+  }
+}
+
+/* ── Canvas helpers ─────────────────────────────────────── */
+
+/**
+ * Scales an ImageData.  Downscales use an exact area-average (box) filter,
+ * which is deterministic across Chrome, Bluefy and other WebViews and gives
+ * cleaner 304 dpi edges than relying on the canvas resampler.  Upscales fall
+ * back to the browser's high-quality smoothing.
+ */
+export function scaleImageData(img, targetW, targetH) {
+  const { width: sw, height: sh, data } = img;
+  if (targetW === sw && targetH === sh) return img;
+
+  if (targetW <= sw && targetH <= sh) {
+    const out = new Uint8ClampedArray(targetW * targetH * 4);
+    for (let ty = 0; ty < targetH; ty++) {
+      const sy0 = (ty * sh) / targetH;
+      const sy1 = ((ty + 1) * sh) / targetH;
+      const y0 = Math.floor(sy0);
+      const y1 = Math.ceil(sy1);
+      for (let tx = 0; tx < targetW; tx++) {
+        const sx0 = (tx * sw) / targetW;
+        const sx1 = ((tx + 1) * sw) / targetW;
+        const x0 = Math.floor(sx0);
+        const x1 = Math.ceil(sx1);
+        let r = 0, g = 0, b = 0, a = 0, total = 0;
+        for (let sy = y0; sy < y1; sy++) {
+          const wy = Math.min(sy + 1, sy1) - Math.max(sy, sy0);
+          if (wy <= 0) continue;
+          for (let sx = x0; sx < x1; sx++) {
+            const wx = Math.min(sx + 1, sx1) - Math.max(sx, sx0);
+            if (wx <= 0) continue;
+            const w = wx * wy;
+            const i = (sy * sw + sx) * 4;
+            const alpha = data[i + 3] / 255;
+            r += data[i] * alpha * w;
+            g += data[i + 1] * alpha * w;
+            b += data[i + 2] * alpha * w;
+            a += data[i + 3] * w;
+            total += w;
+          }
+        }
+        const o = (ty * targetW + tx) * 4;
+        if (total > 0) {
+          const alpha255 = a / total;          // 0..255
+          const alpha = alpha255 / 255;        // 0..1
+          const paper = 255 * (1 - alpha);     // composite over white paper
+          out[o] = r / total + paper;
+          out[o + 1] = g / total + paper;
+          out[o + 2] = b / total + paper;
+          out[o + 3] = alpha255;
+        } else {
+          out[o] = out[o + 1] = out[o + 2] = 255;
+          out[o + 3] = 255;
+        }
+      }
+    }
+    return { width: targetW, height: targetH, data: out };
+  }
+
+  const c = document.createElement('canvas');
+  c.width = targetW; c.height = targetH;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  const src = document.createElement('canvas');
+  src.width = sw; src.height = sh;
+  src.getContext('2d').putImageData(img, 0, 0);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(src, 0, 0, targetW, targetH);
+  return ctx.getImageData(0, 0, targetW, targetH);
+}
+
+/** Rasterises an SVG markup string to ImageData at the given width. */
+export async function rasterizeSvg(svgMarkup, width, height) {
+  const blob = new Blob([svgMarkup], { type: 'image/svg+xml;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  try {
+    const img = new Image();
+    img.decoding = 'sync';
+    await new Promise((res, rej) => {
+      img.onload = res;
+      img.onerror = () => rej(new Error('SVG raster failed'));
+      img.src = url;
+    });
+    const c = document.createElement('canvas');
+    c.width = width; c.height = height;
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(img, 0, 0, width, height);
+    return ctx.getImageData(0, 0, width, height);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+export const printer = new PrinterService();

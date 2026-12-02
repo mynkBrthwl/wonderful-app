@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>self test</title>
+<style>
+ body{background:#111;color:#eee;font:12px/1.5 ui-monospace,monospace;margin:0;padding:18px}
+ h2{font:600 14px -apple-system,sans-serif;color:#C9A227;margin:22px 0 8px}
+ .ok{color:#4ade80}.bad{color:#ff6b6b}
+ pre{margin:0 0 10px;white-space:pre-wrap}
+ canvas{width:576px;height:auto;background:#fff;border-radius:6px}
+ #wrap{width:576px}
+</style></head>
+<body>
+<div id="wrap"><pre id="log"></pre><div id="out"></div></div>
+<script type="module">
+import {
+  BUILTIN_CHARS, saveHand, getHand, handCoverage, listHands,
+  setActiveHandId, getActiveHandId, exportHand, importHand, deleteHand
+} from './handwriting.js';
+import { renderTemplate } from './templates.js';
+import { toGrayscale, ditherFS, packRasterDithered, escposRaster, tsplBitmap } from './printer.js';
+
+const logEl = document.getElementById('log');
+let pass = 0, fail = 0;
+const ok = (cond, msg) => {
+  const line = document.createElement('div');
+  line.className = cond ? 'ok' : 'bad';
+  line.textContent = (cond ? 'PASS ' : 'FAIL ') + msg;
+  logEl.append(line);
+  cond ? pass++ : fail++;
+};
+
+localStorage.removeItem('wonderfulapp.hands.v1');
+localStorage.removeItem('wonderfulapp.hands.active.v1');
+
+/* 1 — synthesize a "user" hand from built-in strokes, slightly transformed */
+const chars = {};
+for (const [ch, glyph] of Object.entries(BUILTIN_CHARS)) {
+  const variants = [1, 2].map(k => {
+    const skew = 0.04 * k;
+    return {
+      adv: glyph.adv + 0.01 * k,
+      strokes: glyph.strokes.map(s => s.map(([x, y, p]) => [
+        x + y * skew + 0.02 * k,
+        y * (1 + 0.03 * k),
+        Math.max(0.15, Math.min(1, (p ?? 0.5) * (1 - 0.1 * k)))
+      ]))
+    };
+  });
+  chars[ch] = variants;
+}
+
+const id = 'hand_selftest_1';
+saveHand({ id, name: 'Self Test Hand', chars, createdAt: Date.now() });
+ok(Object.keys(getHand(id).chars).length === Object.keys(BUILTIN_CHARS).length, `saveHand persists ${Object.keys(BUILTIN_CHARS).length} glyphs`);
+ok(getHand(id).chars.a.length === 2, 'multiple stroke variants kept per glyph');
+const cov = handCoverage(getHand(id));
+ok(cov.recorded === cov.total, `coverage ${cov.recorded}/${cov.total}`);
+
+/* 2 — activation */
+setActiveHandId(id);
+ok(getActiveHandId() === id, 'setActiveHandId/getActiveHandId round-trip');
+setActiveHandId('builtin');
+
+/* 3 — export / import */
+const json = exportHand(id);
+ok(typeof json === 'string' && JSON.parse(json).name === 'Self Test Hand', 'exportHand produces JSON');
+const imported = importHand(JSON.parse(json));
+ok(imported && getHand(imported.id).name === 'Self Test Hand', `importHand creates a copy (${imported.id})`);
+
+/* 3b — malformed glyph data is dropped, good glyphs kept */
+const bad = importHand({
+  name: 'Bad File',
+  chars: {
+    a: 'not-an-array',
+    b: [{ strokes: [] }],
+    c: [{ adv: 1, strokes: [[[0, 0], [1, -1, 0.5]]] }]
+  }
+});
+ok(Object.keys(bad.chars).length === 1 && !!bad.chars.c, 'malformed glyphs dropped on import');
+deleteHand(bad.id);
+
+/* 4 — render with the user hand, and prove it differs from built-in */
+const draw = (handId) => renderTemplate(
+  { paper: 'receipt', fields: ['Prediction', 'Date'], glyph: 'text', torn: false },
+  ['Meet me at the red door', '12 June'],
+  { handwriting: true, inkColor: '#111111', hand: { id: handId, jitter: .3, slant: 8, pen: .1, scale: 1 } }
+);
+const a = draw('builtin');
+const b = draw(id);
+const px = (c) => c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+const pa = px(a), pb = px(b);
+let diff = 0;
+for (let i = 0; i < pa.length; i += 4) if (Math.abs(pa[i] - pb[i]) > 8) diff++;
+ok(diff > 500, `user hand renders differently from built-in (${diff} px differ)`);
+ok(a.width === 576, `receipt renders at print width (${a.width}×${a.height})`);
+
+/* 4b — partial hand falls back to built-in for missing glyphs */
+saveHand({ id: 'hand_partial', name: 'Partial', chars: { a: chars.a, b: chars.b }, createdAt: Date.now() });
+const pc = handCoverage(getHand('hand_partial'));
+ok(pc.recorded === 2 && pc.total > 2, `partial coverage ${pc.recorded}/${pc.total}`);
+const partialRender = renderTemplate(
+  { paper: 'receipt', fields: ['Prediction'], glyph: 'text', torn: false },
+  ['zebra quixotry'], 
+  { handwriting: true, hand: { id: 'hand_partial', jitter: .3, slant: 8, pen: .1, scale: 1 } }
+);
+const pGray = toGrayscale(partialRender.getContext('2d').getImageData(0, 0, partialRender.width, partialRender.height));
+let pInk = 0; for (const v of pGray) if (v < 200) pInk++;
+ok(pInk > 100, `missing glyphs fall back and still print (${pInk} ink px)`);
+deleteHand('hand_partial');
+
+/* 4c — handwriting toggle switches to the typeface path */
+const typed = renderTemplate(
+  { paper: 'receipt', fields: ['Prediction'], glyph: 'text', torn: false },
+  ['Meet me at the red door'],
+  { handwriting: false, inkColor: '#111111', font: 'Helvetica' }
+);
+const pTyped = px(typed);
+let tdiff = 0;
+for (let i = 0; i < pTyped.length; i += 4) if (Math.abs(pTyped[i] - pa[i]) > 8) tdiff++;
+ok(tdiff > 1000, `handwriting off renders a typeface instead (${tdiff} px differ)`);
+
+/* 5 — 1-bit thermal path */
+const img = a.getContext('2d').getImageData(0, 0, a.width, a.height);
+const gray = toGrayscale(img);
+const mask = ditherFS(gray, a.width, a.height);
+let black = 0; for (const v of mask) black += v;
+const pct = 100 * black / mask.length;
+ok(pct > 0.15 && pct < 4, `dither ink coverage plausible (${pct.toFixed(2)}%)`);
+const packed = packRasterDithered(img);
+ok(packed.length === ((a.width + 7) >> 3) * a.height, `raster packs ${packed.length} bytes`);
+ok(packed.some(v => v !== 0), 'raster contains ink');
+
+/* 5b — ESC/POS + TSPL framing */
+const esc = escposRaster(img, { dither: true });
+const bpr = (a.width + 7) >> 3;
+ok(esc[0] === 0x1B && esc[1] === 0x40, 'ESC/POS reset header');
+ok(esc[2] === 0x1D && esc[3] === 0x76 && esc[4] === 0x30, 'GS v 0 raster command');
+ok((esc[6] | (esc[7] << 8)) === bpr && (esc[8] | (esc[9] << 8)) === a.height, `raster dimensions ${bpr}×${a.height}`);
+ok(esc.length === 10 + bpr * a.height + 7, `ESC/POS length ${esc.length} bytes`);
+const cut = esc.subarray(esc.length - 4);
+ok(cut[0] === 0x1D && cut[1] === 0x56, 'GS V cut at end');
+const tspl = tsplBitmap(img, 58, { dither: true });
+const head = new TextDecoder().decode(tspl.subarray(0, 160));
+const tailText = new TextDecoder().decode(tspl.subarray(tspl.length - 20));
+ok(head.startsWith('SIZE 58 mm,'), `TSPL SIZE “${head.split('\r')[0]}”`);
+ok(head.includes(`BITMAP 0,0,${bpr},${a.height},3,`), 'TSPL BITMAP command with raster size');
+ok(tailText.includes('PRINT 1,1'), 'TSPL PRINT command at end');
+
+/* 6 — cleanup */
+deleteHand(imported.id);
+ok(!getHand(imported.id).chars || getHand(imported.id).id !== imported.id, 'deleteHand removes the copy');
+ok(listHands().some(h => h.id === id), 'saved hand still listed');
+
+const summary = document.createElement('pre');
+summary.style.marginTop = '14px';
+summary.textContent = `${pass} passed, ${fail} failed`;
+summary.className = fail ? 'bad' : 'ok';
+logEl.append(summary);
+
+/* previews */
+const out = document.getElementById('out');
+const cap = (t) => { const h = document.createElement('h2'); h.textContent = t; out.append(h); };
+const show = (t, canvas) => { cap(t); const c = document.createElement('canvas'); c.width = canvas.width; c.height = canvas.height; c.getContext('2d').drawImage(canvas, 0, 0); out.append(c); };
+show('Built-in hand', a);
+show('User hand', b);
+
+const therm = document.createElement('canvas');
+therm.width = a.width; therm.height = a.height;
+const tx = therm.getContext('2d');
+const ti = tx.createImageData(a.width, a.height);
+for (let i = 0; i < mask.length; i++) { const v = mask[i] ? 0 : 255; ti.data[i*4] = ti.data[i*4+1] = ti.data[i*4+2] = v; ti.data[i*4+3] = 255; }
+tx.putImageData(ti, 0, 0);
+show('User hand after 1-bit dither', therm);
+
+/* leave no test hands behind for the app on this origin */
+localStorage.removeItem('glyphs.hands.v1');
+</script>
+</body></html>
