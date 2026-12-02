@@ -29,7 +29,7 @@ const $ = (sel) => document.querySelector(sel);
    reads SETTINGS_KEY while the module is still evaluating.  Declaring
    them afterwards put the constant in its temporal dead zone, the read
    threw, and the catch silently returned defaults on every reload. */
-const SETTINGS_KEY = 'glyphs.settings.v1';
+const SETTINGS_KEY = 'wonderfulapp.settings.v1';
 const BLUEFY_APP_URL = 'https://apps.apple.com/app/bluefy-web-ble-browser/id1492822055';
 
 const state = {
@@ -627,7 +627,7 @@ function editApiEndpoint() {
         'API Mode polls this URL while it is open. The endpoint must allow ' +
         'cross-origin requests (CORS) and return JSON or plain text.'),
       h('p', { class: 'hint' },
-        'Accepted JSON keys: value, prediction, text, peek, glyphsPeek. ' +
+        'Accepted JSON keys: value, prediction, text, peek. ' +
         `The local dev server mocks it at ${location.origin}/api?value=HELLO.`)
     ),
     confirmText: 'Save',
@@ -646,9 +646,8 @@ function openAbout() {
     body: h('div', {},
       h('p', {}, 'The companion app for Glyphs prediction printing systems. ' +
         'Create and print physical predictions with complete control over your performance.'),
-      h('p', { class: 'hint' }, '© ILLUSIONARY · V1.6.0 · Web replica'),
-      h('p', { class: 'hint' }, 'Glyphs is a trademark of Create Miracles / Illusionary. ' +
-        'This is an independent reimplementation for study and testing.'))
+      h('p', { class: 'hint' }, 'Wonderful App · V1.6.0'),
+      h('p', { class: 'hint' }, 'An independent web implementation for creative purposes.'))
   });
 }
 
@@ -728,7 +727,7 @@ function openGuide() {
         'Set the endpoint in Settings → API endpoint or directly in API Mode. The app sends a ' +
         'GET request to that URL every 5 seconds while API Mode is open (toggle under Settings → ' +
         'Auto-fetch API data). Return {"value":"PREDICTION"} or any of prediction, text, peek, ' +
-        'glyphsPeek, or plain text. You can also inject a value with the URL ' +
+        'or plain text. You can also inject a value with the URL ' +
         '?screen=mode&mode=api&value=… or window.postMessage({value:"…"}). ' +
         `For local testing the dev server exposes ${location.origin}/api — open it in a browser ` +
         'for an input form, or call /api?value=HELLO for JSON.'),

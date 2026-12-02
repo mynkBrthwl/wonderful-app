@@ -43,10 +43,10 @@ jobs:
         run: |
           mkdir -p Payload
           cp -r build/App.xcarchive/Products/Applications/App.app Payload/
-          zip -qr Glyphs.ipa Payload
+          zip -qr WonderfulApp.ipa Payload
 
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Glyphs-unsigned-ipa
-          path: Glyphs.ipa
+          name: WonderfulApp-unsigned-ipa
+          path: WonderfulApp.ipa

@@ -1,6 +1,6 @@
 {
-  "appId": "com.yourname.glyphs",
-  "appName": "Glyphs",
+  "appId": "com.yourname.wonderfulapp",
+  "appName": "Wonderful App",
   "webDir": "www",
   "server": {
     "androidScheme": "https"

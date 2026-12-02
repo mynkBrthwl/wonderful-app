@@ -1,6 +1,6 @@
-# Web App
+# Wonderful App
 
-A web-based application implementing the prediction printing system for magicians.
+A web-based app for creative predictions and printing.
 
 ## Features
 
@@ -10,16 +10,15 @@ A web-based application implementing the prediction printing system for magician
 - **Template System**: Multiple paper types, per-template fields and glyphs, enable/disable switches, import/export
 - **Configurable API Mode**: HTTP endpoint polling plus deep-link and `postMessage` input
 - **Magic Square & Clock**: separate handwritten features for a 4×4 magic square and an analog clock, with visible inputs and live previews
-- **iOS Native Design**: Black background with gold accents.
+- **iOS Native Design**: Black background with gold accents
 
-The complete behaviour of every screen, the API contract, template on/off
-semantics.
-in **[docs/FEATURES.md](docs/FEATURES.md)**.
+The complete behaviour of every screen, the API contract, and template on/off
+semantics are documented in **[docs/FEATURES.md](docs/FEATURES.md)**.
 
 ## Project Structure
 
 ```
-wonderful-app/
+glyphs-web/
 ├── index.html          # Main app shell
 ├── manifest.webmanifest # PWA manifest
 ├── assets/             # App icons and images
@@ -32,7 +31,7 @@ wonderful-app/
 │   │   ├── printer.js # ESC/POS + TSPL, halftoning, BLE/SPP transport
 │   │   ├── templates.js # Template model and rendering
 │   │   ├── handwriting.js # Stroke engine, hand storage, layout
-│   │   ├── hand-alphabet.js # Built-in "Hand" alphabet
+│   │   ├── hand-alphabet.js # Built-in "Glyphs Hand" alphabet
 │   │   ├── hand-capture.js # Guided handwriting recorder
 │   │   └── selftest.html # Browser integration tests (handwriting + print)
 │   └── icons/         # SVG icons
@@ -45,7 +44,7 @@ wonderful-app/
 ### Start the Dev Server
 
 ```bash
-cd wonderful-app
+cd glyphs-web
 node serve.js
 ```
 
@@ -152,7 +151,7 @@ stroke thickness and Chaikin smoothing passes.
 Set the endpoint in **Settings → API endpoint** or directly in **API Mode**.
 While API Mode is open the app polls the endpoint every 5 seconds (toggle
 Auto-fetch) and also offers **Fetch now**. The response may be plain text or
-JSON using `value`, `prediction`, `text`, `peek`, or `glyphsPeek`. The endpoint
+JSON using `value`, `prediction`, `text`, or `peek`. The endpoint
 must allow CORS.
 
 The dev server mocks an endpoint for local testing:
@@ -190,7 +189,7 @@ Both can be hidden from Home under **Settings → Modes**.
 
 ### Input Modes
 
-The mode tiles match the public feature list plus the Magic Square
+The mode tiles match the public Glyphs Pro feature list plus the Magic Square
 and Clock features. Modes can be hidden individually under Settings → Modes;
 hidden modes are removed from Home immediately.
 
@@ -261,4 +260,4 @@ Bluetooth API); the app includes setup steps under Settings → Printing on iPho
 
 ## Note
 
-This is an independent web implementation of Glyphs Pro for educational and testing purposes. Glyphs is a trademark of Create Miracles / Illusionary.
+This is an independent web implementation for creative purposes.

@@ -38,7 +38,7 @@ export const BUILTIN_HAND = {
 
 /* ── Storage ─────────────────────────────────────────────── */
 
-const KEY = 'glyphs.hands.v1';
+const KEY = 'wonderfulapp.hands.v1';
 let _cache = null;
 let _version = 0;
 

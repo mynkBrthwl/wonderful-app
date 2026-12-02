@@ -3,7 +3,7 @@
 ## What this is
 
 `glyphs-web` is an independent browser reimplementation of the core workflows in
-**Glyphs Pro** (Create Miracles / Illusionary, iOS v1.4.1). It runs as a PWA and
+This app runs as a PWA and
 prints to real thermal printers where the browser exposes the required hardware
 APIs.
 
@@ -39,7 +39,7 @@ summary; it intentionally does not claim exact native parity.
 - Endpoint configurable in **Settings → API endpoint** or **API Mode**
 - GET polling every 5 seconds while API Mode is open, plus **Fetch now**
 - Accepts plain text or JSON keys `value`, `prediction`, `text`, `peek`,
-  `glyphsPeek`
+  `value`
 - Deep-link (`?screen=mode&mode=api&value=…`) and `window.postMessage` input
 - `serve.js` provides a local mock at `/api?value=…` and an interactive input
   form when `/api` is opened in a browser

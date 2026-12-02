@@ -1,6 +1,6 @@
 # Capacitor iOS Setup
 
-This adds a native iOS wrapper around the web app for BLE printing and fullscreen.
+This adds a native iOS wrapper around the Wonderful App for BLE printing and fullscreen.
 
 ## Quick Start
 

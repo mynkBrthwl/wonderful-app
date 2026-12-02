@@ -276,7 +276,7 @@ function drawableImage(url) {
 
 /* ═══ Storage ═══════════════════════════════════════════════ */
 
-const STORE_KEY = 'glyphs.templates.v1';
+const STORE_KEY = 'wonderfulapp.templates.v1';
 
 export function loadTemplates() {
   try {

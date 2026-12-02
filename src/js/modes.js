@@ -719,7 +719,7 @@ function apiMode() {
     if (typeof data === 'string') return data;
     if (typeof data === 'number' || typeof data === 'boolean') return String(data);
     if (Array.isArray(data)) return data.map(pickValue).filter(Boolean).join('\n');
-    for (const k of ['value', 'prediction', 'text', 'peek', 'glyphsPeek', 'message', 'result']) {
+    for (const k of ['value', 'prediction', 'text', 'peek', 'message', 'result']) {
       if (data[k] != null && data[k] !== '') return pickValue(data[k]);
     }
     return '';
@@ -840,7 +840,7 @@ function apiMode() {
 
   // URL-scheme equivalent for the web: a deep link with ?value=...
   const params = new URLSearchParams(location.search);
-  const incoming = ['value', 'prediction', 'text', 'peek', 'glyphsPeek']
+  const incoming = ['value', 'prediction', 'text', 'peek']
     .map(k => params.get(k))
     .find(v => v != null && v !== '');
   if (incoming) receive(incoming, 'URL scheme');

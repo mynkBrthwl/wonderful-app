@@ -28,7 +28,7 @@ const ok = (c, m) => {
   c ? pass++ : fail++;
 };
 
-localStorage.removeItem('glyphs.hands.v1');
+localStorage.removeItem('wonderfulapp.hands.v1');
 
 let saved = null;
 const api = mountHandCapture(document.getElementById('mount'), {
@@ -111,5 +111,5 @@ sum.textContent = `${pass} passed, ${fail} failed`;
 log.append(sum);
 
 /* leave no test hands behind for the app on this origin */
-localStorage.removeItem('glyphs.hands.v1');
+localStorage.removeItem('wonderfulapp.hands.v1');
 </script></body></html>

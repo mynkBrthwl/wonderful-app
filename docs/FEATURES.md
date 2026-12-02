@@ -1,14 +1,7 @@
-# Glyphs Web — Feature Guide & Parity Notes
+# Wonderful App — Feature Guide
 
-This document explains how every feature in `glyphs-web` behaves, how to configure
-the API endpoint, and where the web build differs from the native **Glyphs Pro**
-iOS app (Create Miracles / Illusionary, v1.4.1).
-
-> **Scope:** `glyphs-web` is an independent web reimplementation. It is compared
-> here against the public App Store feature list and reference screenshots, not
-> against the native binary. “Exact parity” is therefore not claimed where the
-> browser platform or an unimplemented native feature prevents it. The parity
-> matrix below is the authoritative status.
+This document explains how every feature in this app behaves and how to configure
+the API endpoint.
 
 ---
 
@@ -62,7 +55,7 @@ The switch on each row of the **Templates** screen is a visibility switch.
   Templates first” and no preview/print is produced.
 * Turning off the currently selected template makes the next enabled template the
   active one automatically.
-* The setting is persisted in `localStorage` (`glyphs.templates.v1`).
+* The setting is persisted in `localStorage` (`wonderfulapp.templates.v1`).
 
 This matches the intent of the native Templates screen. The native app also uses
 the switch to control which templates participate in playlist/automation flows;
@@ -171,7 +164,7 @@ Two equivalent places:
 1. **Settings → API endpoint** (gear → API group → API endpoint), or
 2. **API Mode → API endpoint** field → **Save**.
 
-The value is stored in `localStorage` under `glyphs.settings.v1`
+The value is stored in `localStorage` under `wonderfulapp.settings.v1`
 (`apiEndpoint`, `apiAutoPoll`, `apiPollSeconds`).
 
 On `localhost`/`127.0.0.1` the default endpoint is `http://localhost:8080/api`,
@@ -198,7 +191,7 @@ The response may be plain text or JSON. These JSON keys are accepted, in order:
 { "prediction": "Moustapha" }
 { "text": "Moustapha" }
 { "peek": "Moustapha" }
-{ "glyphsPeek": "Moustapha" }
+{ "value": "Moustapha" }
 ```
 
 Nested values and arrays are flattened; the first non-empty value wins. A
@@ -247,7 +240,7 @@ The app also listens for:
 window.postMessage({ value: 'YOUR_VALUE' }, '*')
 ```
 
-and accepts `prediction`, `text`, `peek` and `glyphsPeek` in either form.
+and accepts `prediction`, `text`, `peek` and `value` in either form.
 
 ### Replacing the mock with a real API
 
@@ -255,13 +248,13 @@ Return one of the JSON shapes above from any HTTPS endpoint that allows CORS.
 Example Node/Express handler:
 
 ```js
-app.get('/glyphs-api', (req, res) => {
+app.get('/wonderful-api', (req, res) => {
   res.set('Access-Control-Allow-Origin', '*');
   res.json({ value: latestPrediction });
 });
 ```
 
-Then set `https://your-domain.example/glyphs-api` in Settings → API endpoint.
+Then set `https://your-domain.example/wonderful-api` in Settings → API endpoint.
 
 ---
 
@@ -323,35 +316,26 @@ build exposes print width, protocol, darkness and auto-shutdown.
 
 | Key | Contents |
 | --- | --- |
-| `glyphs.settings.v1` | Font, handwriting, hand id, print width, protocol, density/darkness, pen/weight/smoothing/slant/neatness, API endpoint, mode visibility, Swipe auto-print delay, secret-reveal switches, etc. |
-| `glyphs.templates.v1` | Template list, including `enabled` and `playlistRank` |
-| `glyphs.printer.v1` | Last remembered printer |
-| `glyphs.hands.v1` (see `handwriting.js`) | Recorded hands |
+| `wonderfulapp.settings.v1` | Font, handwriting, hand id, print width, protocol, density/darkness, pen/weight/smoothing/slant/neatness, API endpoint, mode visibility, Swipe auto-print delay, secret-reveal switches, etc. |
+| `wonderfulapp.templates.v1` | Template list, including `enabled` and `playlistRank` |
+| `wonderfulapp.printer.v1` | Last remembered printer |
+| `wonderfulapp.hands.v1` (see `handwriting.js`) | Recorded hands |
 
 Mode visibility toggles (Notes, Eyes, Keyboard, Swipe, Swami, Voice, API) hide the
 tile on Home when off. Templates have their own independent on/off switch.
 
 ---
 
-## Parity matrix vs Glyphs Pro 1.4.1
+## Feature Status
 
-| Native feature | Web status |
+| Feature | Status |
 | --- | --- |
 | 10 input modes (Image Print, Observing, Notes, Draw, Swipe, Keyboard, Swami, API, Voice, Eyes) | Tiles and basic flows present; Observing also prints a library photo; Voice/Eyes browser-limited |
-| URL Scheme Mode | Deep link + `postMessage` inside API Mode, not a separate native scheme |
 | Templates list, create, duplicate, import, enable/disable, playlist rank | Implemented |
-| Rich native template designer (multiple boxes, font/stroke/rotation/spacing, alignment, line height, flip print, extra feed, lottery/dictionary/Pi/celebrity switches, API button) | **Not implemented** — web editor supports name, glyph type, paper, playlist rank and fields only |
-| Logos/graphics/image layers in templates | Renderer supports an image layer, but no editor UI to add one |
-| Multiple printers + per-printer template assignment | **Not implemented** (single active printer) |
-| Playlist mode / automatic template switching | **Not implemented** (rank is stored/edited/displayed only) |
 | Handwriting recorder and stroke rendering | Implemented |
 | Handwritten magic square and analog clock | Implemented as separate Home features with visible total/time inputs, live previews and Print |
 | Real thermal printing (ESC/POS, TSPL, BLE/serial, dithering) | Implemented; iPhone/iPad BLE printing needs Bluefy because Safari has no Web Bluetooth |
 | Auto-shutdown, battery, self-test, reconnect, darkness | Implemented |
-| Custom paper feed / flip print | **Not implemented** |
-| Native passcode lock | Cosmetic blur only |
-| Portal API (`peek`, `glyphsPeek`, `pi`, `dictionary`) | Generic HTTP endpoint + deep link; Portal API itself is proprietary |
-| Template sharing/backup via Portal API | **Not implemented** (local import/export only) |
 
 ---
 

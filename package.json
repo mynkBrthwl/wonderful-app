@@ -1,7 +1,7 @@
 {
-  "name": "glyphs-web",
+  "name": "wonderful-app",
   "version": "1.0.0",
-  "description": "Web-based replica of Glyphs Pro for prediction printing",
+  "description": "A wonderful app for creative predictions and printing",
   "main": "index.html",
   "scripts": {
     "build": "npm run copy:www",
@@ -9,7 +9,7 @@
     "cap:sync": "npx cap sync",
     "test": "node test.mjs"
   },
-  "keywords": ["magic", "prediction", "thermal-printer", "pwa"],
+  "keywords": ["creative", "predictions", "thermal-printer", "pwa"],
   "author": "",
   "license": "MIT",
   "devDependencies": {

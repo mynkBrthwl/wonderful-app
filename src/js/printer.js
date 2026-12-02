@@ -290,7 +290,7 @@ class Emitter {
   }
 }
 
-const REMEMBER_KEY = 'glyphs.printer.v1';
+const REMEMBER_KEY = 'wonderfulapp.printer.v1';
 
 function readRemembered() {
   try {

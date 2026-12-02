@@ -1,7 +1,7 @@
 {
-  "name": "Glyphs",
-  "short_name": "Glyphs",
-  "description": "Companion app for Glyphs prediction printing systems.",
+  "name": "Wonderful App",
+  "short_name": "Wonderful App",
+  "description": "A wonderful app for creative predictions and printing",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
