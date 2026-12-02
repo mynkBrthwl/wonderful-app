@@ -12,57 +12,19 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Create IPA package
+      - name: Assemble app bundle
         run: |
-          # Create directory structure
           mkdir -p Payload/WonderfulApp.app
-          
-          # Copy all web assets
           cp -r index.html manifest.webmanifest assets src Payload/WonderfulApp.app/
-          
-          # Create minimal Info.plist for iOS
-          cat > Payload/Wonderful极>App.app/Info.plist << 'EOF'
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//极>EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>CFBundleIdentifier</key>
-    <string>com.yourname.wonderfulapp</string>
-    <key>CFBundleName</key>
-    <string>WonderfulApp</string>
-    <key>CFBundleExecutable</key>
-    <string>WonderfulApp</string>
-    <key>CFBundleVersion</key>
-    <string>1.0</string>
-    <key>CFBundleShortVersionString</key>
-    <string>1.0</string>
-    <key>LSRequiresIPhoneOS</key>
-    <true/>
-    <key>UIRequiresFullScreen</key>
-    <true/>
-    
-    <!-- Permissions -->
-    <key>NSBluetoothAlwaysUsageDescription</key>
-    <string>Connect to thermal printer</string>
-    <key>NSCameraUsageDescription</key>
-    <string>Scan and capture images</string>
-    <key>NSMicrophoneUsageDescription</key>
-    <string>Voice input and audio recording</string>
-    <key>NSSpeechRecognitionUsageDescription</key>
-    <string>Dictate predictions</string>
-    <key>NSPhotoLibraryUsageDescription极>
-    <string>Select images to print</string>
-</dict>
-</plist>
-EOF
-          
-          # Create IPA file
+          cp ios/Info.plist Payload/WonderfulApp.app/Info.plist
+
+      - name: Create IPA
+        run: |
           cd Payload
           zip -qr ../WonderfulApp.ipa .
           cd ..
-          
-          echo "IPA file created:"
           ls -la WonderfulApp.ipa
+          unzip -l WonderfulApp.ipa | head -20
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
