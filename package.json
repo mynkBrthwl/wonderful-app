@@ -5,7 +5,7 @@
   "main": "index.html",
   "scripts": {
     "build": "npm run copy:www",
-    "copy:www": "mkdir -p www && rsync -av --exclude='node_modules' --exclude='.git' --exclude='www' . www/ || cp -r index.html manifest.webmanifest assets src www/",
+    "copy:www": "mkdir -p www && cp -r index.html manifest.webmanifest assets src www/",
     "cap:sync": "npx cap sync",
     "test": "node test.mjs"
   },

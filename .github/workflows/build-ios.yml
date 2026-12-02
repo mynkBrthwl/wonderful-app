@@ -19,20 +19,122 @@ jobs:
           cache: 'npm'
 
       - name: Install dependencies
-        run: npm ci
+        run: |
+          npm ci
+          npm install @capacitor-community/bluetooth-le @capacitor-community/speech-recognition
+
+      - name: Install CocoaPods
+        run: |
+          sudo gem install cocoapods
+          pod --version
 
       - name: Copy web assets to www
-        run: npm run copy:www
+        run: |
+          mkdir -p www
+          cp -r index.html manifest.webmanifest assets src www/
+          ls -la www/
 
       - name: Install Capacitor iOS
         run: npx cap add ios
 
+      - name: Verify Capacitor setup
+        run: npx cap ls
+
+      - name: Add iOS permissions
+        run: |
+          mkdir -p ios/App/App
+          cat > ios/App/App/Info.plist << 'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleDevelopmentRegion</key>
+            <string>en</string>
+            <key>CFBundleExecutable</key>
+            <string>$(EXECUTABLE_NAME)</string>
+            <key>CFBundleIdentifier</key>
+            <string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+            <key>CFBundleInfoDictionaryVersion</key>
+            <string>6.0</string>
+            <key>CFBundleName</key>
+            <string>$(PRODUCT_NAME)</string>
+            <key>CFBundlePackageType</key>
+            <string>APPL</string>
+            <key>CFBundleShortVersionString</key>
+            <string>1.0.0</string>
+            <key>CFBundleVersion</key>
+            <string>1</string>
+            <key>LSRequiresIPhoneOS</key>
+            <true/>
+            <key>UILaunchStoryboardName</key>
+            <string>LaunchScreen</string>
+            <key>UIRequiredDeviceCapabilities</key>
+            <array>
+              <string>armv7</string>
+            </array>
+            <key>UISupportedInterfaceOrientations</key>
+            <array>
+              <string>UIInterfaceOrientationPortrait</string>
+            </array>
+            <key>UISupportedInterfaceOrientations~ipad</key>
+            <array>
+              <string>UIInterfaceOrientationPortrait</string>
+            </array>
+            
+            <!-- Bluetooth -->
+            <key>NSBluetoothAlwaysUsageDescription</key>
+            <string>Connect to the thermal printer.</string>
+            
+            <!-- Camera (for Eyes mode) -->
+            <key>NSCameraUsageDescription</key>
+            <string>Scan and capture images.</string>
+            
+            <!-- Microphone (for Voice mode) -->
+            <key>NSMicrophoneUsageDescription</key>
+            <string>Voice input and audio recording.</string>
+            
+            <!-- Speech recognition -->
+            <key>NSSpeechRecognitionUsageDescription</key>
+            <string>Dictate predictions.</string>
+            
+            <!-- Photo library (for Image Print/Observing) -->
+            <key>NSPhotoLibraryUsageDescription</key>
+            <string>Select images to print.</string>
+            
+            <!-- Fullscreen -->
+            <key>UIViewControllerBasedStatusBarAppearance</key>
+            <false/>
+            <key>UIStatusBarHidden</key>
+            <true/>
+          </dict>
+          </plist>
+          EOF
+
       - name: Sync Capacitor
         run: npx cap sync ios
 
+      - name: Debug - List iOS directory
+        run: ls -la ios/ || true
+
+      - name: Install Pods
+        run: |
+          cd ios/App
+          pod install || (pod repo update && pod install)
+
       - name: Build iOS archive
         run: |
+          # Check if workspace exists, if not create it
+          if [ ! -f "ios/App/App.xcworkspace" ]; then
+            xcodebuild -project ios/App/App.xcodeproj -list
+          fi
+          
           xcodebuild -workspace ios/App/App.xcworkspace \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            -archivePath build/App.xcarchive archive \
+            CODE_SIGNING_ALLOWED=NO || \
+          xcodebuild -project ios/App/App.xcodeproj \
             -scheme App \
             -configuration Release \
             -sdk iphoneos \
@@ -42,8 +144,23 @@ jobs:
       - name: Package unsigned IPA
         run: |
           mkdir -p Payload
-          cp -r build/App.xcarchive/Products/Applications/App.app Payload/
+          if [ -d "build/App.xcarchive/Products/Applications/App.app" ]; then
+            cp -r build/App.xcarchive/Products/Applications/App.app Payload/
+          else
+            # Fallback: try to find the app bundle
+            find build -name "App.app" -exec cp -r {} Payload/ \;
+          fi
           zip -qr WonderfulApp.ipa Payload
+
+      - name: Verify IPA
+        run: |
+          if [ -f "WonderfulApp.ipa" ]; then
+            echo "IPA created successfully"
+            ls -la WonderfulApp.ipa
+          else
+            echo "Error: IPA not created"
+            exit 1
+          fi
 
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
