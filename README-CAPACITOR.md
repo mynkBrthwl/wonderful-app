@@ -6,12 +6,13 @@ No Mac is needed locally.
 ## How it works
 
 ```
-src/  ──copy:www──>  www/  ──cap add ios──>  ios/  ──xcodebuild──>  App.app  ──zip──>  WonderfulApp.ipa
+src/  ──copy:www──>  www/  ──cap sync──>  ios/  ──xcodebuild──>  App.app  ──zip──>  WonderfulApp.ipa
 ```
 
 - `src/` is the source of truth. `www/` is a generated copy (git-ignored).
-- `npx cap add ios` generates the Xcode project on the runner, so the `ios/`
-  folder is not committed.
+- `ios/` is **committed**, so CI never has to generate the Xcode project. That
+  keeps the build reproducible and avoids `cap add ios` behaving differently on
+  a runner than on a workstation.
 - The build is **unsigned**. It is signed later with a free Apple ID through
   SideStore / AltStore / Sideloadly, which also handles the weekly refresh.
 
@@ -24,9 +25,9 @@ src/  ──copy:www──>  www/  ──cap add ios──>  ios/  ──xcodebu
 | Select Xcode | Pin the toolchain to Xcode 16.4 |
 | Install dependencies | `npm ci` (plugins included) |
 | Copy web assets | `npm run copy:www` populates `www/` |
-| Add iOS platform | `npx cap add ios` |
 | Apply permissions | `scripts/apply_permissions.py` patches `Info.plist` |
-| Sync Capacitor | `npx cap sync ios` |
+| Sync Capacitor | `npx cap sync ios` copies the web assets into the app |
+| Ensure scheme | `scripts/create_scheme.py` writes the shared Xcode scheme |
 | Resolve packages | `xcodebuild -resolvePackageDependencies` (Swift Package Manager) |
 | Build | `xcodebuild` against `App.xcodeproj` with `CODE_SIGNING_ALLOWED=NO` |
 | Package | Zips `Payload/App.app` into `WonderfulApp.ipa` |
@@ -41,10 +42,18 @@ There is no `App.xcworkspace` and no `Podfile` — the build targets
 `ios/App/App.xcodeproj` directly, and the plugin dependencies are declared in
 `ios/App/CapApp-SPM/Package.swift`. The deployment target is iOS 15.0.
 
+### Why the shared scheme is created explicitly
+
+Capacitor's generated project ships without a shared scheme. Xcode creates one
+when a developer opens the project, but a headless CI build never does, so
+`xcodebuild -scheme App` fails with *"scheme App not found"*.
+`scripts/create_scheme.py` writes `App.xcscheme` into
+`ios/App/App.xcodeproj/xcshareddata/xcschemes/` so `xcodebuild` can see it.
+
 ## Permissions
 
-`scripts/apply_permissions.py` adds these to the generated `Info.plist` without
-overwriting anything Capacitor already set:
+`scripts/apply_permissions.py` adds these to `Info.plist` without overwriting
+anything Capacitor already set:
 
 - `NSBluetoothAlwaysUsageDescription` — thermal printer
 - `NSCameraUsageDescription` — Eyes mode
@@ -53,6 +62,8 @@ overwriting anything Capacitor already set:
 - `NSPhotoLibraryUsageDescription` — image printing
 - `NSLocalNetworkUsageDescription` — LAN printers
 - `UIStatusBarHidden` / `UIRequiresFullScreen` — fullscreen presentation
+
+The script is idempotent, so it can run on every build.
 
 ## BLE on iOS
 
@@ -81,8 +92,17 @@ npm run test:ble
 ```bash
 npm install
 npm run build       # populate www/
-npm run cap:sync    # requires macOS + Xcode
+npm run cap:sync    # copy web assets into the native project
 npm run serve       # or: node serve.js
+```
+
+To regenerate the native project from scratch (rarely needed):
+
+```bash
+rm -rf ios
+npx cap add ios
+python3 scripts/create_scheme.py ios/App/App.xcodeproj App
+python3 scripts/apply_permissions.py ios/App/App/Info.plist
 ```
 
 ## Installing on the iPhone

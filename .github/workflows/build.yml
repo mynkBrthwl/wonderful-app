@@ -33,23 +33,33 @@ jobs:
           npm run copy:www
           ls www/
 
-      - name: Add iOS platform
-        run: npx cap add ios
-
       - name: Apply Info.plist permissions
         run: |
+          # Idempotent: adds only the keys that are missing, and leaves the
+          # Capacitor defaults (bundle id, version, launch screen) intact.
           python3 scripts/apply_permissions.py ios/App/App/Info.plist
 
       - name: Sync Capacitor
         run: npx cap sync ios
 
+      - name: Ensure a shared Xcode scheme exists
+        run: |
+          # Capacitor's generated project ships without a shared scheme. Xcode
+          # creates one when a developer opens the project, but a headless CI
+          # build never does, so `xcodebuild -scheme App` would fail with
+          # "scheme App not found".
+          if [ ! -f ios/App/App.xcodeproj/xcshareddata/xcschemes/App.xcscheme ]; then
+            python3 scripts/create_scheme.py ios/App/App.xcodeproj App
+          else
+            echo "Shared scheme already present."
+          fi
+          ls ios/App/App.xcodeproj/xcshareddata/xcschemes/
+
       - name: Resolve Swift Package dependencies
         run: |
-          # Capacitor 8 resolves plugins through Swift Package Manager, so the
-          # packages must be fetched before building.
-          cd ios/App
+          # Capacitor 8 resolves plugins through Swift Package Manager.
           xcodebuild -resolvePackageDependencies \
-            -project App.xcodeproj \
+            -project ios/App/App.xcodeproj \
             -scheme App
 
       - name: Build unsigned iOS app

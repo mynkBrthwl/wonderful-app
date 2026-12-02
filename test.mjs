@@ -33,6 +33,11 @@ const requiredFiles = [
   'capacitor.config.json',
   'package.json',
   'scripts/apply_permissions.py',
+  'scripts/create_scheme.py',
+  'ios/App/App.xcodeproj/project.pbxproj',
+  'ios/App/App/Info.plist',
+  'ios/App/CapApp-SPM/Package.swift',
+  'ios/App/App.xcodeproj/xcshareddata/xcschemes/App.xcscheme',
   '.github/workflows/build.yml'
 ];
 
