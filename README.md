@@ -1,6 +1,6 @@
-# Glyphs Web App
+# Web App
 
-A web-based replica of Glyphs Pro by Create Miracles, implementing the prediction printing system for magicians.
+A web-based application implementing the prediction printing system for magicians.
 
 ## Features
 
@@ -10,16 +10,16 @@ A web-based replica of Glyphs Pro by Create Miracles, implementing the predictio
 - **Template System**: Multiple paper types, per-template fields and glyphs, enable/disable switches, import/export
 - **Configurable API Mode**: HTTP endpoint polling plus deep-link and `postMessage` input
 - **Magic Square & Clock**: separate handwritten features for a 4×4 magic square and an analog clock, with visible inputs and live previews
-- **iOS Native Design**: Black background with gold accents, following Glyphs Pro's layout
+- **iOS Native Design**: Black background with gold accents.
 
 The complete behaviour of every screen, the API contract, template on/off
-semantics, and the remaining differences from native Glyphs Pro are documented
+semantics.
 in **[docs/FEATURES.md](docs/FEATURES.md)**.
 
 ## Project Structure
 
 ```
-glyphs-web/
+wonderful-app/
 ├── index.html          # Main app shell
 ├── manifest.webmanifest # PWA manifest
 ├── assets/             # App icons and images
@@ -32,7 +32,7 @@ glyphs-web/
 │   │   ├── printer.js # ESC/POS + TSPL, halftoning, BLE/SPP transport
 │   │   ├── templates.js # Template model and rendering
 │   │   ├── handwriting.js # Stroke engine, hand storage, layout
-│   │   ├── hand-alphabet.js # Built-in "Glyphs Hand" alphabet
+│   │   ├── hand-alphabet.js # Built-in "Hand" alphabet
 │   │   ├── hand-capture.js # Guided handwriting recorder
 │   │   └── selftest.html # Browser integration tests (handwriting + print)
 │   └── icons/         # SVG icons
@@ -45,7 +45,7 @@ glyphs-web/
 ### Start the Dev Server
 
 ```bash
-cd glyphs-web
+cd wonderful-app
 node serve.js
 ```
 
@@ -190,7 +190,7 @@ Both can be hidden from Home under **Settings → Modes**.
 
 ### Input Modes
 
-The mode tiles match the public Glyphs Pro feature list plus the Magic Square
+The mode tiles match the public feature list plus the Magic Square
 and Clock features. Modes can be hidden individually under Settings → Modes;
 hidden modes are removed from Home immediately.
 
