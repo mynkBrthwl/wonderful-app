@@ -31,6 +31,10 @@ jobs:
           echo "--- installed capacitor packages ---"
           ls node_modules/@capacitor/
           ls node_modules/@capacitor-community/
+          echo "--- cap binary ---"
+          ls -la node_modules/.bin/cap
+          node --version
+          npm --version
 
       - name: Copy web assets
         run: |
@@ -46,7 +50,26 @@ jobs:
       - name: Sync Capacitor
         run: |
           set -o pipefail
-          npx cap sync ios 2>&1 | tee cap-sync.log
+          echo "--- native project before sync ---"
+          find ios -maxdepth 3 -not -path '*/public/*' | sort
+          echo "--- package manager detected by cap ---"
+          node -e "require('./node_modules/@capacitor/cli/dist/config.js').loadConfig(process.cwd()).then(async c => console.log(await c.ios.packageManager))" || true
+          if ! npx cap sync ios > cap-sync.log 2>&1; then
+            echo "::group::cap sync output"
+            cat cap-sync.log
+            echo "::endgroup::"
+            # Surface the real error in the run summary and as an annotation,
+            # so it can be read from the API without signing in.
+            {
+              echo '### cap sync failed'
+              echo '```'
+              cat cap-sync.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::cap sync failed"
+            exit 1
+          fi
+          cat cap-sync.log
           echo "--- native project ---"
           ls ios/App/
 
