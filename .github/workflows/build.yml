@@ -35,6 +35,11 @@ jobs:
           ls -la node_modules/.bin/cap
           node --version
           npm --version
+          echo "--- plugin ios sources present? ---"
+          ls node_modules/@capacitor-community/bluetooth-le/ios/Sources/BluetoothLe/ 2>&1 | head -5
+          ls node_modules/@capacitor-community/speech-recognition/ios/Sources/SpeechRecognitionPlugin/ 2>&1 | head -5
+          echo "--- plugin Package.swift present? ---"
+          ls node_modules/@capacitor-community/*/Package.swift
 
       - name: Copy web assets
         run: |
@@ -58,15 +63,15 @@ jobs:
             echo "::group::cap sync output"
             cat cap-sync.log
             echo "::endgroup::"
-            # Surface the real error in the run summary and as an annotation,
-            # so it can be read from the API without signing in.
+            # Put the log in the annotation message and the run summary: both
+            # are readable through the API without signing in to GitHub.
+            echo "::error title=cap sync failed::$(cat cap-sync.log | tr '\n' '%0A')"
             {
               echo '### cap sync failed'
               echo '```'
               cat cap-sync.log
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
-            echo "::error::cap sync failed"
             exit 1
           fi
           cat cap-sync.log
