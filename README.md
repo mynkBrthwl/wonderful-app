@@ -1,0 +1,264 @@
+# Glyphs Web App
+
+A web-based replica of Glyphs Pro by Create Miracles, implementing the prediction printing system for magicians.
+
+## Features
+
+- **Handwritten Predictions**: every prediction is drawn from real pen strokes — a built-in single-stroke alphabet, or your own handwriting recorded stroke-by-stroke
+- **12 Input Modes**: Image Print, Observing, Notes, Draw, Swipe, Keyboard, Swami, API, Voice, Eyes, Magic Square, Clock
+- **Thermal Printer Support**: ESC/POS and TSPL protocols via Web Bluetooth and Web Serial
+- **Template System**: Multiple paper types, per-template fields and glyphs, enable/disable switches, import/export
+- **Configurable API Mode**: HTTP endpoint polling plus deep-link and `postMessage` input
+- **Magic Square & Clock**: separate handwritten features for a 4×4 magic square and an analog clock, with visible inputs and live previews
+- **iOS Native Design**: Black background with gold accents, following Glyphs Pro's layout
+
+The complete behaviour of every screen, the API contract, template on/off
+semantics, and the remaining differences from native Glyphs Pro are documented
+in **[docs/FEATURES.md](docs/FEATURES.md)**.
+
+## Project Structure
+
+```
+glyphs-web/
+├── index.html          # Main app shell
+├── manifest.webmanifest # PWA manifest
+├── assets/             # App icons and images
+├── src/
+│   ├── css/           # Design system (app.css)
+│   ├── js/
+│   │   ├── app.js     # Main app controller
+│   │   ├── modes.js   # All input modes
+│   │   ├── gesture-recognizer.js # Swipe black-screen character recogniser
+│   │   ├── printer.js # ESC/POS + TSPL, halftoning, BLE/SPP transport
+│   │   ├── templates.js # Template model and rendering
+│   │   ├── handwriting.js # Stroke engine, hand storage, layout
+│   │   ├── hand-alphabet.js # Built-in "Glyphs Hand" alphabet
+│   │   ├── hand-capture.js # Guided handwriting recorder
+│   │   └── selftest.html # Browser integration tests (handwriting + print)
+│   └── icons/         # SVG icons
+├── tools/             # Build tools (icon generator)
+└── serve.js           # Local dev server
+```
+
+## Development
+
+### Start the Dev Server
+
+```bash
+cd glyphs-web
+node serve.js
+```
+
+The app will be available at:
+- Main app: http://localhost:8080/
+- Direct screens (used for screenshots and testing):
+  - Home: http://localhost:8080/?nosplash=1
+  - Settings: http://localhost:8080/?nosplash=1&screen=settings
+  - Templates: http://localhost:8080/?nosplash=1&screen=templates
+  - A mode: http://localhost:8080/?nosplash=1&screen=mode&mode=notes
+  - Handwriting recorder: http://localhost:8080/?nosplash=1&screen=hand
+  - Recorder, straight to the writing box: http://localhost:8080/?nosplash=1&screen=hand&start=1
+  - Recorder, ready-to-save screen: http://localhost:8080/?nosplash=1&screen=hand&start=1&finish=1
+- Integration tests: http://localhost:8080/src/js/selftest.html
+- Recorder capture test: http://localhost:8080/src/js/capturetest.html
+
+### Tests
+
+```bash
+node test.mjs
+```
+
+Checks file layout, routes, icons, ESC/POS framing, the dithering stage and
+swipe gesture recognition.
+The browser test pages at `/src/js/selftest.html` and `/src/js/capturetest.html`
+cover handwriting storage, import/export, partial-hand fallback, hand/typeface
+switching, dithered ink coverage, TSPL framing, and a synthetic pointer
+recording that exercises capture → normalise → save → render.
+
+### Generate Icons
+
+```bash
+node tools/make-icons.mjs
+```
+
+### Testing with REA
+
+For reverse engineering analysis and screenshot comparison:
+1. Visit the test routes above
+2. Use REA's browser capture functionality to analyze the UI
+3. Compare with the original Glyphs Pro app for design verification
+
+## Technical Details
+
+### Printer Protocol
+
+- **ESC/POS**: Standard thermal printer protocol
+- **TSPL**: Label printer protocol
+- **Transport**: Web Bluetooth (BLE) and Web Serial (USB/Serial bridge)
+- **Connectivity**: Ported from the reference app's `Printer.java` and `BluetoothScanActivity.java`:
+  - BLE service UUID `0000ff00-0000-1000-8000-00805f9b34fb`
+  - Notify characteristics `ff03` and `ff01` for battery replies
+  - Transport routing by device name prefix: `A50`, `A80`, `A81`, `L11`, `L12`, `L2`, `L3`, `L4`, `L50`, `L80`, `L90` → BLE; others → classic SPP (via Web Serial bridge)
+  - Write pacing: adaptive BLE chunks (120 B on Android, 40 B on iOS; up to
+    512 B serial) with a short gap, and automatic fallback to 20 B if a link
+    rejects a larger write
+  - Drops mid-print halve the chunk size and double the gap before the quiet
+    automatic reconnect, so a slow iOS controller is not overflowed again
+  - Duplicate print suppression keys each page by template + values + hand
+    settings (with a coarse image fallback for freehand/photo prints), so
+    iOS/Bluefy cannot reprint the same prediction
+  - Auto-reconnect to remembered printer (Chrome only, via `navigator.bluetooth.getDevices()`)
+  - Auto-shutdown sync on connect (sends the saved auto-shutdown time)
+  - Battery polling on connect and via notifications
+
+Print quality is handled by a dedicated halftone stage: previews render at 2×
+and printed pages at 3×, then an exact area-average filter downsamples to the
+2-inch print head (576 or 608 dots at 304 dpi), an unsharp pass restores edge
+contrast, and a contrast/gamma tone map plus serpentine Floyd–Steinberg
+dithering reduce the page to the printer's 1-bit head. At 304 dpi this keeps
+thick strokes solid and smooth while thin, anti-aliased pen strokes survive
+instead of snapping to jagged edges.
+The **Weight** and **Smoothing** sliders in Settings → Handwriting expose the
+stroke thickness and Chaikin smoothing passes.
+
+### Handwritten predictions
+
+`handwriting.js` is a stroke engine, not a font substitution:
+
+- Glyphs are polylines in glyph units (baseline `0`, x-height `1.0`, y negative up).
+- Strokes are smoothed with Chaikin subdivision and drawn with pressure-varying width.
+- Each render applies fresh per-glyph variant choice, slant, letter jitter and baseline drift,
+  so no two printed predictions are identical.
+- The built-in **Glyphs Hand** alphabet covers a–z, A–Z, digits and punctuation.
+- **Record my handwriting** (Settings → Handwriting, or the card on any mode screen)
+  walks through a guided box with ascender / cap / x-height / baseline / descender guides,
+  captures pressure-aware strokes, normalises them and stores up to three variants per glyph.
+  Skipped glyphs fall back to the built-in alphabet.
+- Hands are stored locally (`localStorage`), can be renamed, deleted, and exported/imported
+  as `.hand.json` for backup or moving between devices.
+
+### Template System
+
+- Supports receipt, folded ticket, note, slip, and image paper types
+- Customizable fields and glyphs
+- Per-template on/off switch; switched-off templates stay editable but disappear
+  from every mode's chooser and cannot be printed
+- Playlist rank is stored and displayed, but automatic playlist advance is not
+  implemented in this web build
+- Import/export template JSON
+
+### API Mode
+
+Set the endpoint in **Settings → API endpoint** or directly in **API Mode**.
+While API Mode is open the app polls the endpoint every 5 seconds (toggle
+Auto-fetch) and also offers **Fetch now**. The response may be plain text or
+JSON using `value`, `prediction`, `text`, `peek`, or `glyphsPeek`. The endpoint
+must allow CORS.
+
+The dev server mocks an endpoint for local testing:
+
+```bash
+curl 'http://localhost:8080/api?value=HELLO'   # {"value":"HELLO"}
+curl 'http://localhost:8080/api'                # {"value":null}
+```
+
+Opening **http://localhost:8080/api in a browser** shows an input form. Type a
+value, press **Send value**, then copy the endpoint URL into API Mode. Browsers
+get the form; API Mode requests JSON.
+
+A deep link also works:
+`/?screen=mode&mode=api&value=HELLO`. See
+[docs/FEATURES.md](docs/FEATURES.md#api-mode--how-the-endpoint-works) for the
+full request/response contract.
+
+### Magic Square and Clock
+
+These are separate tiles on Home, not extras inside the other modes. Both use
+the active handwriting hand, show a live preview, and print from the top-right
+**Print** button.
+
+- **Magic Square** — enter a visible total of 27 or more. Every row, column and
+  diagonal sums to it. **Shuffle** rotates/mirrors the square. Grid lines are a
+  single pencil stroke the same width as the digits, overhanging the grid at the
+  corners; numbers vary in size and angle. No "PREDICTION" caption is printed.
+- **Clock** — enter a visible time such as `9:30` or `2130`, or tap **Use
+  current time**. The analog clock has a single pencil circle the same width as
+  the digits, uneven ticks, handwritten 12/3/6/9, tapered bent hands and an
+  irregular centre.
+
+Both can be hidden from Home under **Settings → Modes**.
+
+### Input Modes
+
+The mode tiles match the public Glyphs Pro feature list plus the Magic Square
+and Clock features. Modes can be hidden individually under Settings → Modes;
+hidden modes are removed from Home immediately.
+
+1. Image Print - Pick an image and print it directly
+2. Observing - Print a library photo directly, or reveal a typed prediction
+3. Notes - One template field per line
+4. Draw - Freehand sketch pad printed directly
+5. Swipe - ink-free black-screen gesture input: draw capital letters/digits, auto-print after a configurable delay
+6. Keyboard - Typed predictions, including a paired Bluetooth keyboard
+7. Swami - Digital nail-writer keypad
+8. API - Configurable HTTP endpoint, deep link, and `postMessage`
+9. Voice - Web Speech dictation (browser dependent)
+10. Eyes - Camera OCR via `TextDetector` (browser dependent)
+11. Magic Square - Handwritten 4×4 square from a visible total
+12. Clock - Hand-sketched analog clock from a visible time
+
+Observing, Voice, Eyes, the native URL scheme, playlist auto-advance, multiple
+simultaneous printers and the native template designer are the areas where the
+web build is not identical to the iOS app. See
+[docs/FEATURES.md](docs/FEATURES.md) for the per-feature parity matrix.
+
+### Swipe Mode (dark gesture input)
+
+Swipe Mode opens a **completely black screen**, like a phone that is switched
+off. Draw each capital letter or digit with one or more strokes; after a short
+pause the character is recognised and appended to the prediction. Once the last
+character has been drawn, the prediction prints automatically after the delay
+set in **Settings → Swipe mode** (5–10 seconds, default 7).
+
+- **3-finger tap** (or `Escape` on desktop) leaves the black screen.
+- **2-finger tap** (or `Backspace`) removes the last character.
+- **Swipe right** inserts a space; **swipe left** deletes.
+- A single short tap inserts a full stop.
+
+The surface stays **completely black the whole time** — no ink, cursor or trace
+is drawn while a character is being written, so it looks like a phone that is
+off. Input is confirmed by haptics only. The mode UI behind it holds the editable
+prediction, the auto-print delay and the last printed value, so the text can
+still be checked or printed manually after exiting.
+
+The recogniser (`src/js/gesture-recognizer.js`) is a multi-stroke `$1`-style
+matcher: gestures are normalised, resampled by arc length and compared with
+block-letter templates using a symmetric chamfer distance, so stroke order and
+multi-stroke letters are handled naturally. Templates cover a range of natural
+widths, slants and hand tilts, and pen-lift/endpoint hints separate otherwise
+similar shapes such as B and 8 or D and 0.
+
+### Design System
+
+- Black background with gold accents (#C9A227)
+- iOS native controls and interactions
+- Responsive layout for mobile devices
+
+## Browser Support
+
+- Chrome/Edge (Web Bluetooth, Web Serial, Voice, Eyes where `TextDetector` exists)
+- Safari / iOS (PWA, printing over Web Bluetooth where available; no Web Serial
+  SPP, no Web Speech recognition, no `TextDetector`)
+- Other modern browsers with limited functionality
+
+Known web limitations: classic Bluetooth SPP printers need a USB/serial bridge
+because Safari does not expose SPP; Voice and Eyes depend on browser APIs; the
+native passcode lock, multiple simultaneous printers, playlist auto-advance and
+the full native template designer are not replicated. **For BLE printing on
+iPhone/iPad, open the site in the free Bluefy browser** (Safari has no Web
+Bluetooth API); the app includes setup steps under Settings → Printing on iPhone
+/ iPad. Details and workarounds are in [docs/FEATURES.md](docs/FEATURES.md).
+
+## Note
+
+This is an independent web implementation of Glyphs Pro for educational and testing purposes. Glyphs is a trademark of Create Miracles / Illusionary.

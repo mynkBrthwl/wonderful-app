@@ -1,0 +1,452 @@
+/* ═══════════════════════════════════════════════════════════
+   Test / hash routes for REA screenshot comparison.
+   /preview  → shows the current print preview (mode + template)
+   /templates→ shows the templates list
+   /settings → shows settings
+   /home     → home screen
+   ═══════════════════════════════════════════════════════════ */
+
+import { MODES, buildMode, setModeContext } from './modes.js';
+import { loadTemplates, renderTemplate, PAPER, GLYPH_TYPES } from './templates.js';
+
+const $ = (sel) => document.querySelector(sel);
+
+// ── State (minimal, no persistence needed for test renders) ──
+const state = {
+  templates: loadTemplates(),
+  activeTemplateId: null,
+  values: [],
+  modeId: null,
+  settings: { font: 'Helvetica', handwriting: false, showLabels: false }
+};
+state.activeTemplateId = state.templates[0]?.id || null;
+
+function renderOpts() {
+  return { font: state.settings.font, handwriting: state.settings.handwriting, showLabels: state.settings.showLabels };
+}
+
+function activeTemplate() {
+  return state.templates.find(t => t.id === state.activeTemplateId) || state.templates[0];
+}
+
+// ── Render helpers ─────────────────────────────────────────
+const h = (tag, attrs = {}, ...children) => {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v == null || v === false) continue;
+    if (k === 'class') el.className = v;
+    else if (k === 'html') el.innerHTML = v;
+    else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2), v);
+    else el.setAttribute(k, v === true ? '' : String(v));
+  }
+  for (const c of children.flat()) {
+    if (c == null || c === false) continue;
+    el.append(c.nodeType ? c : document.createTextNode(String(c)));
+  }
+  return el;
+};
+
+const icon = (path, vb = '0 0 24 24') => {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', vb);
+  const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  p.setAttribute('d', path);
+  svg.append(p);
+  return svg;
+};
+
+function toggle(value, onChange) {
+  const el = h('button', { class: 'sw', role: 'switch', 'aria-checked': value ? 'true' : 'false' });
+  el.addEventListener('click', () => {
+    const next = el.getAttribute('aria-checked') !== 'true';
+    el.setAttribute('aria-checked', next ? 'true' : 'false');
+    onChange?.(next);
+  });
+  return el;
+}
+
+// ── Routes ─────────────────────────────────────────────────
+const ROUTES = {
+  '/home': () => renderHome(),
+  '/templates': () => renderTemplates(),
+  '/preview': () => renderPreview(),
+  '/settings': () => renderSettings(),
+  '/print-test': async () => await renderPrintTest()
+};
+
+function navigate(hash) {
+  const path = hash.replace(/^#/, '/') || '/home';
+  const fn = ROUTES[path];
+  if (fn) fn();
+  else ROUTES['/home']();
+}
+
+window.addEventListener('hashchange', () => navigate(location.hash));
+if (!location.hash) location.hash = '#/home';
+
+// ── Home ───────────────────────────────────────────────────
+function renderHome() {
+  const grid = h('nav', { class: 'mode-grid', id: 'mode-grid' });
+  for (const m of MODES) {
+    const cell = h('button', { class: 'mode-cell', 'data-mode': m.id, onclick: () => {
+      state.modeId = m.id;
+      state.values = [];
+      state.activeTemplateId = state.templates[0]?.id;
+      window.location.hash = '#/preview';
+    }});
+    cell.append(icon(m.icon), h('span', { class: 'label' }, m.label));
+    grid.append(cell);
+  }
+  $('#app').replaceChildren(
+    h('header', { class: 'home-header' },
+      h('button', { class: 'icon-btn', onclick: () => { window.location.hash = '#/templates'; } },
+        h('svg', { viewBox: '0 0 24 24' }, h('path', { d: 'M3 5h18a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Zm2 2v2h2V7H5Zm3 0v2h2V7H8Zm3 0v2h2V7h-2Zm3 0v2h2V7h-2Z' }))
+      ),
+      h('div', { class: 'wordmark' },
+        h('span', { class: 'wm-left' }, 'GLY'),
+        h('svg', { class: 'wm-moon', viewBox: '0 0 120 120' },
+          h('use', { href: '#glyph-moon' })
+        ),
+        h('span', { class: 'wm-right' }, 'PHS')
+      ),
+      h('button', { class: 'icon-btn', onclick: () => { window.location.hash = '#/settings'; } },
+        h('svg', { viewBox: '0 0 24 24' }, h('path', { d: 'M12 15.5A3.5 3.5 0 0 1 8.5 12 3.5 3.5 0 0 1 12 8.5a3.5 3.5 0 0 1 3.5 3.5 3.5 3.5 0 0 1-3.5 3.5Zm7.19 5.3L18 19l-.81.81-1.19-1.19a5.5 5.5 0 0 0 3.39-5.81l-1.19 1.19ZM3 5v14h18V5H3Z' }))
+      )
+    ),
+    grid,
+    h('footer', { class: 'home-footer' },
+      h('button', { class: 'icon-btn' }, h('svg', { viewBox: '0 0 24 24' }, h('path', { d: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm0 2.2a7.8 7.8 0 1 1 0 15.6 7.8 7.8 0 0 1 0-15.6Z' }))
+      ),
+      h('div', { class: 'foot-version' }, '© ILLUSIONARY V1.4.1'),
+      h('button', { class: 'icon-btn' }, h('svg', { viewBox: '0 0 24 24' }, h('path', { d: 'M12 2a5 5 0 0 0-5 5v3H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8a2 2 0 0 0-2-2h-1V7a5 5 0 0 0-5-5Zm0 2a3 3 0 0 1 3 3v3H9V7a3 3 0 0 1 3-3Zm0 10a2 2 0 0 1 1 3.73V19h-2v-1.27A2 2 0 0 1 12 14Z' }))
+      )
+    )
+  );
+}
+
+// ── Templates ──────────────────────────────────────────────
+function renderTemplates() {
+  const list = h('div', { class: 'tpl-list', id: 'tpl-list' });
+  for (const t of state.templates) {
+    const row = h('div', { class: 'tpl-row' });
+    const badge = h('button', {
+      class: 'tpl-badge' + (t.glyph === 'none' ? ' muted' : ''),
+      title: `Glyph: ${t.glyph}`,
+      onclick: (e) => { e.stopPropagation(); editTemplate(t); }
+    }, 'i');
+    const main = h('div', { class: 'tpl-main', onclick: () => { state.activeTemplateId = t.id; window.location.hash = '#/preview'; } },
+      h('div', { class: 'tpl-name' }, t.name),
+      h('div', { class: 'tpl-sub' }, `Glyphs icon: ${t.glyph} · Playlist Rank: ${t.playlistRank ?? 'Not Set'}`)
+    );
+    const sw = toggle(t.enabled !== false, (v) => { t.enabled = v; });
+    row.append(main, badge, sw);
+    list.append(row);
+  }
+  $('#app').replaceChildren(
+    h('header', { class: 'sheet-nav' },
+      h('button', { class: 'pill-btn', onclick: () => { window.location.hash = '#/home'; } }, 'Close'),
+      h('div', { class: 'nav-title' }, 'Templates'),
+      h('div', { class: 'pill-group' },
+        h('button', { class: 'icon-btn sq', onclick: () => { const t = activeTemplate(); if (t) { state.activeTemplateId = t.id; window.location.hash = '#/preview'; } } },
+          h('svg', { viewBox: '0 0 24 24' }, h('path', { d: 'M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Zm1.5 2.5v11h13v-11h-13Z' }))
+        ),
+        h('button', { class: 'icon-btn sq', onclick: newTemplate }),
+        h('button', { class: 'icon-btn sq', onclick: importTemplates })
+      )
+    ),
+    list
+  );
+}
+
+function editTemplate(t) {
+  const name = h('input', { type: 'text', value: t.name, placeholder: 'Template name' });
+  const glyph = h('select', {});
+  for (const g of GLYPH_TYPES) glyph.append(h('option', { value: g, selected: g === t.glyph }, g));
+  const paper = h('select', {});
+  for (const [k, v] of Object.entries(PAPER)) paper.append(h('option', { value: k, selected: k === t.paper }, v.label));
+  const fields = h('textarea', { rows: '4', placeholder: 'One field per line' });
+  fields.value = (t.fields || []).join('\n');
+  modal({
+    title: 'Edit template',
+    body: h('div', {}, name,
+      h('div', { class: 'row' }, h('span', { class: 'grow', style: 'font-size:13px;color:var(--fg-2)' }, 'Glyph'), glyph),
+      h('div', { class: 'row mt' }, h('span', { class: 'grow', style: 'font-size:13px;color:var(--fg-2)' }, 'Paper'), paper),
+      h('div', { class: 'mt' }, fields)),
+    confirmText: 'Save',
+    onConfirm: () => {
+      const n = name.value.trim();
+      if (!n) { toast('Name required'); return false; }
+      upsertTemplate(state.templates, { ...t, name: n, glyph: glyph.value, paper: paper.value, fields: fields.value.split('\n').map(s => s.trim()).filter(Boolean) });
+      toast('Saved');
+    }
+  });
+}
+
+function newTemplate() {
+  const name = h('input', { type: 'text', placeholder: 'Template name' });
+  const glyph = h('select', {});
+  for (const g of GLYPH_TYPES) glyph.append(h('option', { value: g }, g));
+  const paper = h('select', {});
+  for (const [k, v] of Object.entries(PAPER)) paper.append(h('option', { value: k, selected: k === 'receipt' }, v.label));
+  const fields = h('textarea', { rows: '3', placeholder: 'One field per line' });
+  fields.value = 'Prediction';
+  modal({
+    title: 'New template',
+    body: h('div', {}, name,
+      h('div', { class: 'row' }, h('span', { class: 'grow', style: 'font-size:13px;color:var(--fg-2)' }, 'Glyph'), glyph),
+      h('div', { class: 'row mt' }, h('span', { class: 'grow', style: 'font-size:13px;color:var(--fg-2)' }, 'Paper'), paper),
+      h('div', { class: 'mt' }, fields)),
+    confirmText: 'Create',
+    onConfirm: () => {
+      const n = name.value.trim();
+      if (!n) { toast('Name required'); return false; }
+      upsertTemplate(state.templates, { id: 'tpl_' + Date.now(), name: n, glyph: glyph.value, paper: paper.value, fields: fields.value.split('\n').map(s => s.trim()).filter(Boolean), playlistRank: null, enabled: true });
+      toast('Created');
+    }
+  });
+}
+
+function importTemplates() {
+  const input = h('input', { type: 'file', accept: 'application/json' });
+  input.addEventListener('change', async () => {
+    const f = input.files?.[0];
+    if (!f) return;
+    try {
+      const parsed = JSON.parse(await f.text());
+      const incoming = Array.isArray(parsed) ? parsed : [parsed];
+      for (const t of incoming) upsertTemplate(state.templates, { id: t.id || 'tpl_' + Date.now(), playlistRank: null, enabled: true, ...t });
+      toast('Imported ' + incoming.length + ' template' + (incoming.length > 1 ? 's' : ''));
+    } catch (err) { toast('Import failed: ' + err.message); }
+  });
+  modal({ title: 'Import templates', body: h('div', {}, input, h('p', { class: 'hint' }, 'Choose a template JSON file.')), confirmText: null, cancelText: 'Done' });
+}
+
+// ── Preview ────────────────────────────────────────────────
+function renderPreview() {
+  const tpl = activeTemplate();
+  if (!tpl) { $('#app').replaceChildren(h('div', { class: 'empty' }, 'No templates')); return; }
+
+  const wrap = h('div', { class: 'mode-body' });
+  // Template selector
+  const sel = h('div', { class: 'toolbar' });
+  for (const t of state.templates) {
+    sel.append(h('button', {
+      class: 'tool' + (t.id === tpl.id ? ' on' : ''),
+      onclick: () => { state.activeTemplateId = t.id; window.location.hash = '#/preview'; }
+    }, t.name));
+  }
+  wrap.append(sel);
+
+  // Value inputs
+  const fields = h('div', { class: 'set-card mt' });
+  for (let i = 0; i < (tpl.fields || []).length; i++) {
+    const label = h('div', { class: 'name', style: 'font-size:13px;color:var(--fg-2);margin-bottom:4px' }, (tpl.fields || [])[i]);
+    const inp = h('input', { type: 'text', class: 'field', style: 'min-height:0;padding:10px', placeholder: tpl.fields[i], oninput: updatePreview });
+    inp.value = state.values[i] || '';
+    fields.append(label, inp);
+  }
+  wrap.append(fields);
+
+  // Options
+  const opts = h('div', { class: 'set-card mt' },
+    h('div', { class: 'set-row' },
+      h('div', { class: 'grow' }, h('div', { class: 'name' }, 'Font')),
+      h('select', { onchange: (e) => { state.settings.font = e.target.value; updatePreview(); } },
+        h('option', { selected: state.settings.font === 'Helvetica' }, 'Helvetica'),
+        h('option', { selected: state.settings.font === 'Courier New' }, 'Courier New'),
+        h('option', { selected: state.settings.font === 'Times New Roman' }, 'Times New Roman'),
+        h('option', { selected: state.settings.font === 'Bradley Hand' }, 'Bradley Hand (handwriting)'),
+        h('option', { selected: state.settings.font === 'Marker Felt' }, 'Marker Felt'))
+    ),
+    h('div', { class: 'set-row' },
+      h('div', { class: 'grow' }, h('div', { class: 'name' }, 'Show labels')),
+      toggle(state.settings.showLabels, (v) => { state.settings.showLabels = v; updatePreview(); })
+    )
+  );
+  wrap.append(opts);
+
+  // Canvas
+  const canvasWrap = h('div', { class: 'canvas-wrap mt', id: 'preview-canvas' });
+  wrap.append(canvasWrap);
+
+  updatePreview();
+
+  $('#app').replaceChildren(
+    h('header', { class: 'sheet-nav' },
+      h('button', { class: 'pill-btn', onclick: () => { window.location.hash = '#/home'; } }, 'Close'),
+      h('div', { class: 'nav-title' }, 'Print preview'),
+      h('div', { class: 'pill-group' },
+        h('button', { class: 'pill-btn accent', onclick: doPrint }, 'Print')
+      )
+    ),
+    wrap
+  );
+}
+
+function updatePreview() {
+  const wrap = document.getElementById('preview-canvas');
+  if (!wrap) return;
+  const tpl = activeTemplate();
+  if (!tpl) return;
+  const vals = [];
+  const inputs = wrap.parentElement.querySelectorAll('.field');
+  inputs.forEach(inp => vals.push(inp.value));
+  const canvas = renderTemplate(tpl, vals, renderOpts());
+  wrap.replaceChildren(canvas);
+}
+
+function doPrint() {
+  const canvas = document.getElementById('preview-canvas')?.querySelector('canvas');
+  if (!canvas) { toast('No canvas to print'); return; }
+  const ctx = canvas.getContext('2d');
+  const data = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  // Simulate printer send (no actual BLE/Serial connection in this test)
+  toast('Simulated: image sent to thermal printer (' + canvas.width + '×' + canvas.height + ')');
+  console.log('PRINT_DATA', canvas.width, canvas.height, data.data.length);
+}
+
+// ── Settings ───────────────────────────────────────────────
+function renderSettings() {
+  const body = h('div', { class: 'set-body' });
+  const s = state.settings;
+  const group = (label, rows) => h('div', { class: 'set-group' },
+    h('div', { class: 'set-group-label' }, label),
+    h('div', { class: 'set-card' }, rows)
+  );
+
+  body.append(
+    group('Appearance', [
+      h('div', { class: 'set-row' },
+        h('div', { class: 'grow' }, h('div', { class: 'name' }, 'Font')),
+        h('select', { onchange: (e) => { s.font = e.target.value; updatePreview(); } },
+          h('option', { selected: s.font === 'Helvetica' }, 'Helvetica'),
+          h('option', { selected: s.font === 'Courier New' }, 'Courier New'),
+          h('option', { selected: s.font === 'Times New Roman' }, 'Times New Roman'),
+          h('option', { selected: s.font === 'Bradley Hand' }, 'Bradley Hand (handwriting)'),
+          h('option', { selected: s.font === 'Marker Felt' }, 'Marker Felt'))
+      ),
+      h('div', { class: 'set-row' },
+        h('div', { class: 'grow' }, h('div', { class: 'name' }, 'Show field labels')),
+        toggle(s.showLabels, (v) => { s.showLabels = v; updatePreview(); })
+      )
+    ]),
+    group('Templates', [
+      h('div', { class: 'set-row tappable', onclick: () => { window.location.hash = '#/templates'; } },
+        h('div', { class: 'grow' }, h('div', { class: 'name' }, 'Manage templates')),
+        h('svg', { class: 'chev', viewBox: '0 0 24 24' }, h('path', { d: 'M9 5l7 7-7 7' }))
+      ),
+      h('div', { class: 'set-row tappable', onclick: () => { window.location.hash = '#/templates'; } },
+        h('div', { class: 'grow' }, h('div', { class: 'name' }, 'Import templates')),
+        h('svg', { class: 'chev', viewBox: '0 0 24 24' }, h('path', { d: 'M9 5l7 7-7 7' }))
+      )
+    ])
+  );
+
+  $('#app').replaceChildren(
+    h('header', { class: 'sheet-nav' },
+      h('div', { class: 'nav-title' }, 'Main Settings'),
+      h('button', { class: 'pill-btn accent', onclick: () => { toast('Settings saved'); window.location.hash = '#/home'; } }, 'Save')
+    ),
+    body
+  );
+}
+
+// ── Print test (simulates sending to thermal printer) ──────
+async function renderPrintTest() {
+  const tpl = activeTemplate();
+  if (!tpl) { $('#app').replaceChildren(h('div', { class: 'empty' }, 'No templates')); return; }
+  const wrap = h('div', { class: 'mode-body' });
+  const btn = h('button', { class: 'tool', style: 'font-size:15px;padding:12px 18px;margin-bottom:14px' }, '▶ Send to thermal printer');
+  btn.onclick = async () => {
+    const canvas = document.getElementById('preview-canvas')?.querySelector('canvas');
+    if (!canvas) { toast('No preview canvas'); return; }
+    btn.textContent = 'Sending…'; btn.disabled = true;
+    const ctx = canvas.getContext('2d');
+    const data = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    // Simulate ESC/POS raster protocol bytes
+    const width = canvas.width, height = canvas.height;
+    const bpr = (width + 7) >> 3;
+    const out = new Uint8Array(width * height / 4 + 128);
+    out[0] = 0x1B; out[1] = 0x40;
+    out[2] = 0x1D; out[3] = 0x76; out[4] = 0x30; out[5] = 0x00;
+    out[6] = bpr & 0xFF; out[7] = (bpr >> 8) & 0xFF;
+    out[8] = height & 0xFF; out[9] = (height >> 8) & 0xFF;
+    const raster = packRaster(data, width, height);
+    out.set(raster, 10);
+    out[10 + raster.length] = 0x0A; out[10 + raster.length + 1] = 0x0A; out[10 + raster.length + 2] = 0x0A;
+    out[13 + raster.length] = 0x1D; out[14 + raster.length] = 0x56; out[15 + raster.length] = 66; out[16 + raster.length] = 3;
+    console.log('ESC/POS RASTER', out.length, 'bytes');
+    console.log('Hex preview:', Array.from(out.slice(0, 20)).map(b => '0x' + b.toString(16).padStart(2, '0')).join(' '));
+    toast('Sent ' + out.length + ' ESC/POS bytes (simulated)');
+    btn.textContent = '✓ Sent';
+  };
+  wrap.append(btn, h('div', { class: 'canvas-wrap mt', id: 'preview-canvas' }));
+  $('#app').replaceChildren(
+    h('header', { class: 'sheet-nav' },
+      h('button', { class: 'pill-btn', onclick: () => { window.location.hash = '#/home'; } }, 'Close'),
+      h('div', { class: 'nav-title' }, 'Printer test'),
+      h('div', { class: 'pill-group' },
+        h('button', { class: 'pill-btn accent', onclick: () => { window.location.hash = '#/preview'; } }, 'Back to preview')
+      )
+    ),
+    wrap
+  );
+  // Show same preview as #/preview
+  const vals = [];
+  const inputs = wrap.parentElement.querySelectorAll('.field');
+  inputs.forEach(inp => vals.push(inp.value));
+  const canvas = renderTemplate(tpl, vals, renderOpts());
+  document.getElementById('preview-canvas').append(canvas);
+}
+
+// ── Helpers ────────────────────────────────────────────────
+function packRaster(imgData, w, h) {
+  const bpr = (w + 7) >> 3;
+  const out = new Uint8Array(bpr * h);
+  for (let y = 0; y < h; y++) {
+    const base = y * bpr;
+    const row = imgData.data;
+    for (let x = 0; x < w; x++) {
+      const i = y * w * 4 + x * 4;
+      if (row[i + 3] < 32) continue;
+      const avg = (row[i] + row[i+1] + row[i+2]) / 3;
+      if (avg < 150) out[base + (x >> 3)] |= 0x80 >> (x & 7);
+    }
+  }
+  return out;
+}
+
+function upsertTemplate(list, tpl) {
+  const i = list.findIndex(t => t.id === tpl.id);
+  if (i >= 0) list[i] = { ...list[i], ...tpl }; else list.push(tpl);
+  return list;
+}
+
+function activeTemplate() {
+  return state.templates.find(t => t.id === state.activeTemplateId) || state.templates[0];
+}
+
+function modal({ title, body, confirmText = 'OK', cancelText = 'Cancel', onConfirm }) {
+  const card = h('div', { class: 'modal-card' });
+  if (title) card.append(h('h3', {}, title));
+  if (body) card.append(body);
+  const actions = h('div', { class: 'modal-actions' });
+  if (cancelText) actions.append(h('button', { class: 'pill-btn', onclick: closeModal }, cancelText));
+  if (confirmText) actions.append(h('button', { class: 'pill-btn accent', onclick: () => { const ok = onConfirm?.(); if (ok !== false) closeModal(); } }, confirmText));
+  card.append(actions);
+  $('#modal').hidden = false;
+  $('#modal-card').replaceChildren(card);
+}
+function closeModal() { $('#modal').hidden = true; }
+$('#modal').addEventListener('click', (e) => { if (e.target.id === 'modal') closeModal(); });
+
+function toast(msg) {
+  const el = $('#toast');
+  el.textContent = msg;
+  el.hidden = false;
+  clearTimeout(el._timer);
+  el._timer = setTimeout(() => { el.hidden = true; }, 2200);
+}
+
+// ── Boot ───────────────────────────────────────────────────
+navigate(location.hash);

@@ -1,0 +1,27 @@
+{
+  "name": "glyphs-web",
+  "version": "1.0.0",
+  "description": "Web-based replica of Glyphs Pro for prediction printing",
+  "main": "index.html",
+  "scripts": {
+    "build": "npm run copy:www",
+    "copy:www": "mkdir -p www && rsync -av --exclude='node_modules' --exclude='.git' --exclude='www' . www/ || cp -r index.html manifest.webmanifest assets src www/",
+    "cap:sync": "npx cap sync",
+    "test": "node test.mjs"
+  },
+  "keywords": ["magic", "prediction", "thermal-printer", "pwa"],
+  "author": "",
+  "license": "MIT",
+  "devDependencies": {
+    "@capacitor/cli": "^7.0.0",
+    "@capacitor/core": "^7.0.0",
+    "@capacitor/ios": "^7.0.0",
+    "@capacitor-community/bluetooth-le": "^7.0.0",
+    "@capacitor-community/speech-recognition": "^7.0.0"
+  },
+  "capacitor": {
+    "ios": {
+      "minVersion": "14.0"
+    }
+  }
+}

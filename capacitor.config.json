@@ -1,0 +1,13 @@
+{
+  "appId": "com.yourname.glyphs",
+  "appName": "Glyphs",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https"
+  },
+  "ios": {
+    "contentInset": "never",
+    "limitsNavigationsToAppBoundDomains": false,
+    "minVersion": "14.0"
+  }
+}

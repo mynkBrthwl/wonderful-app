@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no, maximum-scale=1">
+<meta name="theme-color" content="#000000">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Glyphs">
+<title>Glyphs</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="assets/icon-180.png">
+<link rel="icon" href="assets/icon-192.png">
+<link rel="stylesheet" href="src/css/app.css">
+</head>
+<body>
+
+<!-- ══ Boot / splash ══ -->
+<div id="splash" class="splash">
+  <div class="splash-mark">
+    <svg viewBox="0 0 120 120" aria-label="Glyphs"><use href="#glyph-moon"/></svg>
+  </div>
+  <div class="splash-word">GLYPHS</div>
+  <div class="splash-foot">© ILLUSIONARY <span id="splash-ver">V1.6.0</span></div>
+</div>
+
+<!-- ══ Home ══ -->
+<div id="home" class="screen" hidden>
+  <header class="home-header">
+    <button class="icon-btn" id="btn-phone" aria-label="Printer">
+      <svg viewBox="0 0 24 24"><path d="M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Zm5 17.5a1.25 1.25 0 1 0 0 2.5 1.25 1.25 0 0 0 0-2.5ZM6.5 4v13h11V4h-11Z"/></svg>
+      <span class="conn-dot" id="home-printer-dot" aria-hidden="true"></span>
+    </button>
+    <div class="wordmark" aria-label="Glyphs">
+      <span class="wm-left">GLY</span>
+      <svg class="wm-moon" viewBox="0 0 120 120"><use href="#glyph-moon"/></svg>
+      <span class="wm-right">PHS</span>
+    </div>
+    <button class="icon-btn" id="btn-list" aria-label="Templates">
+      <svg viewBox="0 0 24 24"><path d="M3 5.5A1.5 1.5 0 0 1 4.5 4h15A1.5 1.5 0 0 1 21 5.5v13a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5v-13Zm2 0v13h14v-13H5Zm1.75 2.5h1.5v1.5h-1.5V8Zm0 3.5h1.5V13h-1.5v-1.5Zm0 3.5h1.5v1.5h-1.5V15Zm3.25-7h7.5v1.5h-7.5V8Zm0 3.5h7.5v1.5h-7.5v-1.5Zm0 3.5h7.5V20h-7.5v-1.5Z"/></svg>
+    </button>
+  </header>
+
+  <nav class="mode-grid" id="mode-grid" aria-label="Input modes"></nav>
+
+  <footer class="home-footer">
+    <button class="icon-btn" id="btn-settings" aria-label="Settings">
+      <svg viewBox="0 0 24 24"><path d="M12 8.6a3.4 3.4 0 1 0 0 6.8 3.4 3.4 0 0 0 0-6.8Zm0 2a1.4 1.4 0 1 1 0 2.8 1.4 1.4 0 0 1 0-2.8Zm8.4 1.4c0 .4 0 .8-.1 1.2l2 1.55-2 3.45-2.4-1a8.5 8.5 0 0 1-2.05 1.18L15.45 21h-4l-.4-2.62A8.5 8.5 0 0 1 9 17.2l-2.4 1-2-3.45 2-1.55a8.9 8.9 0 0 1 0-2.4l-2-1.55 2-3.45 2.4 1a8.5 8.5 0 0 1 2.05-1.18L11.45 3h4l.4 2.62A8.5 8.5 0 0 1 18 6.8l2.4-1 2 3.45-2 1.55c.1.4.1.8.1 1.2Z"/></svg>
+    </button>
+    <div class="foot-version">© ILLUSIONARY <span class="ver">V1.6.0</span></div>
+    <button class="icon-btn" id="btn-lock" aria-label="Lock">
+      <svg viewBox="0 0 24 24"><path d="M12 2a5 5 0 0 0-5 5v3H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8a2 2 0 0 0-2-2h-1V7a5 5 0 0 0-5-5Zm0 2a3 3 0 0 1 3 3v3H9V7a3 3 0 0 1 3-3Zm0 10a2 2 0 0 1 1 3.73V19h-2v-1.27A2 2 0 0 1 12 14Z"/></svg>
+    </button>
+  </footer>
+</div>
+
+<!-- ══ Templates sheet ══ -->
+<div id="templates" class="screen sheet-screen" hidden>
+  <header class="sheet-nav">
+    <button class="pill-btn" id="tpl-close">Close</button>
+    <button class="icon-btn sq" id="tpl-preview" aria-label="Preview template">
+      <svg viewBox="0 0 24 24"><path d="M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Zm1.5 2.5v11h13v-11h-13Zm2.5 2h8v1.5h-8V8.5Zm0 3h8v1.5h-8v-1.5Zm0 3h5v1.5h-5v-1.5Z"/></svg>
+    </button>
+    <div class="nav-title">Templates</div>
+    <div class="pill-group">
+      <button class="icon-btn sq" id="tpl-import" aria-label="Import template">
+        <svg viewBox="0 0 24 24"><path d="M12 3a1 1 0 0 1 1 1v8.6l2.3-2.3a1 1 0 1 1 1.4 1.4l-4 4a1 1 0 0 1-1.4 0l-4-4a1 1 0 0 1 1.4-1.4l2.3 2.3V4a1 1 0 0 1 1-1ZM5 15a1 1 0 0 1 1 1v2h12v-2a1 1 0 0 1 2 0v3a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1Z"/></svg>
+      </button>
+      <button class="icon-btn sq" id="tpl-add" aria-label="New template">
+        <svg viewBox="0 0 24 24"><path d="M12 4a1 1 0 0 1 1 1v6h6a1 1 0 0 1 0 2h-6v6a1 1 0 0 1-2 0v-6H5a1 1 0 0 1 0-2h6V5a1 1 0 0 1 1-1Z"/></svg>
+      </button>
+    </div>
+  </header>
+  <div class="tpl-list" id="tpl-list"></div>
+</div>
+
+<!-- ══ Settings ══ -->
+<div id="settings" class="screen sheet-screen" hidden>
+  <header class="sheet-nav">
+    <div class="nav-title">Main Settings</div>
+    <button class="pill-btn accent" id="set-save">Save</button>
+  </header>
+  <div class="set-body" id="set-body"></div>
+</div>
+
+<!-- ══ Mode / work screens ══ -->
+<div id="mode" class="screen sheet-screen" hidden>
+  <header class="sheet-nav">
+    <button class="pill-btn" id="mode-close">Close</button>
+    <div class="nav-title" id="mode-title">Mode</div>
+    <button class="pill-btn accent" id="mode-action" hidden>Print</button>
+  </header>
+  <div class="mode-body" id="mode-body"></div>
+</div>
+
+<!-- ══ Printer sheet ══ -->
+<div id="printer" class="screen sheet-screen" hidden>
+  <header class="sheet-nav">
+    <button class="pill-btn" id="printer-close">Close</button>
+    <div class="nav-title">Printer</div>
+    <div class="pill-group"><button class="icon-btn sq" id="printer-scan" aria-label="Scan">
+      <svg viewBox="0 0 24 24"><path d="M4 4h4v2H6v2H4V4Zm12 0h4v4h-2V6h-2V4ZM4 16h2v2h2v2H4v-4Zm14 0h2v4h-4v-2h2v-2ZM7 11h10v2H7v-2Z"/></svg>
+    </button></div>
+  </header>
+  <div class="printer-body">
+    <div class="printer-status" id="printer-status">
+      <span class="dot" id="printer-dot"></span>
+      <span id="printer-state">Printer not connected</span>
+      <span class="batt" id="printer-batt"></span>
+    </div>
+    <div class="printer-list" id="printer-list"></div>
+  </div>
+</div>
+
+<!-- ══ Handwriting recorder ══ -->
+<div id="hand" class="screen sheet-screen" hidden>
+  <header class="sheet-nav">
+    <button class="pill-btn" id="hand-close">Close</button>
+    <div class="nav-title" id="hand-title">Record handwriting</div>
+    <div class="pill-group"></div>
+  </header>
+  <div class="hand-body" id="hand-body"></div>
+</div>
+
+<!-- ══ Generic modal ══ -->
+<div id="modal" class="modal" hidden>
+  <div class="modal-card" id="modal-card"></div>
+</div>
+
+<!-- ══ Toast ══ -->
+<div id="toast" class="toast" hidden></div>
+
+<!-- ══ SVG sprite ══ -->
+<svg style="display:none" aria-hidden="true">
+  <symbol id="glyph-moon" viewBox="0 0 120 120">
+    <path fill="currentColor" fill-rule="evenodd" d="M104.6 60c0 24.6-19.9 44.5-44.5 44.5-4.9 0-9.7-.8-14.1-2.3 4.9-3.1 8.8-7.8 11-13.6 5.6-15.1-1-32.2-15.8-38.6-4-1.7-8.2-2.4-12.3-2.3-2.9-13.8 8.6-26.9 23.1-27.8 15.3-.9 28.9 10.3 30.8 25.4 4.2 3.4 11.3 6.8 21.8 14.7Z"/>
+  </symbol>
+</svg>
+
+<script>
+  // Surface boot errors instead of failing to a blank screen.
+  window.addEventListener('error', (e) => {
+    const box = document.createElement('pre');
+    box.style.cssText = 'position:fixed;z-index:99999;left:0;right:0;top:0;max-height:60vh;overflow:auto;background:#3a0d0d;color:#ffd7d7;font:11px/1.45 ui-monospace,monospace;padding:12px;white-space:pre-wrap;margin:0';
+    box.textContent = 'Runtime error\n' + (e.error?.stack || e.message || String(e));
+    document.body.appendChild(box);
+  });
+</script>
+<script type="module" src="src/js/app.js"></script>
+</body>
+</html>
