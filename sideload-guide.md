@@ -4,6 +4,17 @@ The GitHub Actions build produces an **unsigned** `WonderfulApp.ipa`. It must be
 signed with your Apple ID before it can run. A free Apple ID works, but the
 signature expires every **7 days** and the app must be re-signed.
 
+## Getting the IPA
+
+1. Open the **Actions** tab of <https://github.com/mynkBrthwl/wonderful-app>.
+2. Pick the latest green **Build iOS IPA** run.
+3. Scroll to **Artifacts** at the bottom of the run page and download
+   **WonderfulApp-ipa**.
+4. Unzip it — you get `WonderfulApp.ipa`. That is the file you install.
+
+The build is unsigned on purpose, so it installs only after you sign it with
+your own Apple ID using one of the tools below.
+
 ## Option 1 — SideStore (recommended)
 
 SideStore can refresh apps on-device, which is the closest thing to a permanent

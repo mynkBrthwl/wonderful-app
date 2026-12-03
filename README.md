@@ -38,7 +38,8 @@ wonderful-app/
 │   │   └── selftest.html # Browser integration tests (handwriting + print)
 │   └── icons/         # SVG icons
 ├── scripts/
-│   └── apply_permissions.py # Adds iOS privacy strings to Info.plist
+│   ├── apply_permissions.py # Adds iOS privacy strings to Info.plist
+│   └── create_scheme.py     # Writes the shared Xcode scheme CI needs
 ├── tools/             # Build tools (icon generator)
 ├── serve.js           # Local dev server
 └── capacitor.config.json # Capacitor (native iOS wrapper) configuration
@@ -50,12 +51,16 @@ The same codebase ships as a native iOS app. GitHub Actions builds an unsigned
 `WonderfulApp.ipa` on a macOS runner — no Mac required.
 
 - **Build**: push to `main`, then download the `WonderfulApp-ipa` artifact from
-  the Actions run page.
+  the Actions run page. The build is a real native app: Capacitor's runtime
+  and both plugins are linked into the binary, and the app runs fullscreen
+  without browser chrome.
 - **BLE printing**: Safari has no Web Bluetooth, so `src/js/ble-capacitor.js`
   maps the printer transport onto the `@capacitor-community/bluetooth-le`
   plugin (CoreBluetooth) in the native build.
 - **Install**: sign the IPA with a free Apple ID via SideStore / AltStore.
   The signature expires every 7 days and must be refreshed.
+- **Needs Node 22+** locally — Capacitor 8's CLI refuses to start on older
+  versions.
 
 Full details in **[README-CAPACITOR.md](README-CAPACITOR.md)** and
 **[sideload-guide.md](sideload-guide.md)**.
