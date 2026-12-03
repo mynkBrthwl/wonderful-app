@@ -1,7 +1,7 @@
 /* ═══════════════════════════════════════════════════════════
    HANDWRITING RECORDER
 
-   Mounts the "teach Glyphs your handwriting" flow into a
+   Mounts the "teach Wonderful App your handwriting" flow into a
    container element.
 
      mountHandCapture(root, { existing, onDone, onCancel })
@@ -37,7 +37,6 @@ const h = (tag, attrs = {}, ...children) => {
   for (const [k, v] of Object.entries(attrs)) {
     if (v == null || v === false) continue;
     if (k === 'class') el.className = v;
-    else if (k === 'html') el.innerHTML = v;
     else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2), v);
     else if (k === 'value') el.value = v;
     else if (k === 'checked') el.checked = !!v;
@@ -108,7 +107,7 @@ export function mountHandCapture(root, { existing = null, onDone, onCancel, star
       h('div', { class: 'hand-intro-mark' }, '✍'),
       h('h2', {}, existing ? 'Add more of your hand' : 'Teach Wonderful App your handwriting'),
       h('p', { class: 'hand-lead' },
-        'Write each character in the box. Glyphs keeps your actual strokes and prints ' +
+        'Write each character in the box. Wonderful App keeps your actual strokes and prints ' +
         'every prediction in your own hand — with a new variation each time.'),
       h('div', { class: 'hand-field' },
         h('label', {}, 'Name'),

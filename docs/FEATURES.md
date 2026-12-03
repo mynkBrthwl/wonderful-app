@@ -65,7 +65,7 @@ the web build does not yet implement playlist auto-advance.
 
 ## Input modes
 
-| Mode | Web behaviour | Reference app | Parity |
+| Mode | Web behaviour | Native baseline | Parity |
 | --- | --- | --- | --- |
 | **Image Print** | Pick an image file, preview it, print it directly at print-head width. | Print images directly. | Functional |
 | **Observing** | Print a photo from the library directly, or reveal a typed prediction manually / with a 3-second auto-trigger. | Print images directly from the photo library. | Functional |
@@ -75,18 +75,19 @@ the web build does not yet implement playlist auto-advance.
 | **Keyboard** | Discreet text field; works with a paired Bluetooth keyboard. | Same. | Functional |
 | **Swami** | Digital nail-writer keypad with confirm; prints on ✓. | Same. | Functional |
 | **API** | Configurable HTTP endpoint polling + deep link + `postMessage`. | Portal API / background receive from supported apps. | Web-native equivalent |
-| **Voice** | Web Speech API dictation. | Voice-controlled input. | Browser-limited |
+| **Voice** | Native speech recognition in the iOS app; Web Speech API dictation in browsers. | Voice-controlled input. | Functional (native) / browser-limited |
 | **Eyes** | Camera OCR using `TextDetector`. | Front/rear camera OCR. | Browser-limited |
 | **Magic Square** | Enter a visible total (27+); live hand-drawn 4×4 square, Shuffle, Print. | Dedicated Magic Square feature. | Functional |
 | **Clock** | Enter a visible time (or Use current time); live hand-sketched analog clock, Print. | Dedicated Analog Clock feature. | Functional |
 
 ### Platform limitations
 
-* **Voice** needs `SpeechRecognition`/`webkitSpeechRecognition`. iOS Safari does
-  not expose it; use Keyboard, Notes or Swami there.
+* **Voice** uses the native speech plugin in the iOS app. In a plain browser it
+  needs `SpeechRecognition`/`webkitSpeechRecognition`, which iOS Safari does not
+  expose; use the native app, Keyboard, Notes or Swami there.
 * **Eyes** needs `TextDetector`. It is unavailable in Safari and Firefox; the
   screen shows a warning instead of failing silently.
-* macOS/Chrome are the best targets for Voice/Eyes.
+* macOS/Chrome are the best browser targets for Voice/Eyes.
 * The native **URL Scheme Mode** is represented in the web build by a deep link
   (`?screen=mode&mode=api&value=…`) and `postMessage` inside API Mode. Browsers
   cannot register a custom URL scheme handler the way a native app can.
@@ -104,7 +105,7 @@ drawing plus a small margin.
 
 * **Magic Square** — enter a total of `27` or more. The live preview is a 4×4
   square whose rows, columns and diagonals all sum to that total. The four
-  adaptive cells use `total − 21` … `total − 18`, matching the reference layout.
+  adaptive cells use `total − 21` … `total − 18` in a fixed layout.
   **Shuffle** rotates/mirrors the square; Print uses the orientation shown.
   Each grid line is a single pencil stroke drawn at the same width as the
   digits (pen width × digit size), overhanging the grid a little past the outer
@@ -335,7 +336,7 @@ tile on Home when off. Templates have their own independent on/off switch.
 
 | Feature | Status |
 | --- | --- |
-| 10 input modes (Image Print, Observing, Notes, Draw, Swipe, Keyboard, Swami, API, Voice, Eyes) | Tiles and basic flows present; Observing also prints a library photo; Voice/Eyes browser-limited |
+| 10 input modes (Image Print, Observing, Notes, Draw, Swipe, Keyboard, Swami, API, Voice, Eyes) | Tiles and basic flows present; Observing also prints a library photo; Voice native in the iOS app; Eyes browser-limited |
 | Templates list, create, duplicate, import, enable/disable, playlist rank | Implemented |
 | Handwriting recorder and stroke rendering | Implemented |
 | Handwritten magic square and analog clock | Implemented as separate Home features with visible total/time inputs, live previews and Print |

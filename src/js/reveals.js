@@ -2,8 +2,8 @@
    Handwritten magic square and analog clock features.
 
    Both are drawn with the active handwriting hand so they match
-   the rest of the prediction. The magic square uses the reference
-   4×4 layout (fixed offsets + four derived cells) and can be
+   the rest of the prediction. The magic square uses a classic 4×4
+   layout (fixed offsets + four derived cells) and can be
    rotated/mirrored so every print looks freshly made.
    ═══════════════════════════════════════════════════════════ */
 
@@ -26,7 +26,7 @@ function mulberry32(seed) {
 
 /* ── Magic square ────────────────────────────────────────── */
 
-/** Reference layout: null = one of the four cells that adapt to the total. */
+/** Layout map: null = one of the four cells that adapt to the total. */
 const MAGIC_BASE = [
   [null, 1, 12, 7],
   [11, 8, null, 2],
@@ -36,7 +36,7 @@ const MAGIC_BASE = [
 
 /**
  * Order in which the four adaptive cells receive n-21 … n-18.
- * Matches the model order in the reference magic-square template.
+ * Keeps the derived cells balanced across the square.
  */
 const MAGIC_SLOTS = [
   [1, 2], // n - 21

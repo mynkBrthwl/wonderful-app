@@ -87,7 +87,16 @@ the `@capacitor-community/bluetooth-le` plugin (CoreBluetooth):
 - `gattserverdisconnected` events
 
 The polyfill is installed only when `window.Capacitor` is present, so the
-browser build keeps using the real Web Bluetooth API.
+browser build keeps using the real Web Bluetooth API. The plugin is reached
+through `window.Capacitor.Plugins.BluetoothLe` rather than a bare ES import,
+because the app has no bundler and WKWebView cannot resolve package names.
+
+## Voice on iOS
+
+`src/js/speech.js` chooses the native speech plugin when it is registered and
+falls back to the Web Speech API in a browser. The native path requests the
+microphone and speech-recognition permissions, starts partial-result
+recognition, and streams the transcript into Voice Mode.
 
 Run the polyfill tests with:
 

@@ -18,17 +18,75 @@
  */
 
 /**
- * The native plugin is loaded lazily so the plain web build never tries to
- * resolve a bare module specifier. `BleClient` is populated on first use.
+ * The app ships without a bundler, so WKWebView cannot resolve a bare module
+ * specifier such as `@capacitor-community/bluetooth-le`. The native plugin is
+ * reached through the Capacitor bridge instead, which is injected by the
+ * native runtime before any app code runs.
  */
-let BleClient = null;
+function nativePlugin() {
+  const plugin = window.Capacitor?.Plugins?.BluetoothLe;
+  if (!plugin) throw new Error('Bluetooth plugin is not available');
+  return plugin;
+}
 
-/** Loads the Capacitor BLE plugin (native builds only). */
+/** Expands a 16/32-bit UUID to the 128-bit form used in native event keys. */
+function normalizeUuid(uuid) {
+  const hex = String(uuid).replace(/[^0-9a-f]/gi, '').toLowerCase();
+  if (hex.length === 4) return `0000${hex}-0000-1000-8000-00805f9b34fb`;
+  if (hex.length === 8) return `${hex}-0000-1000-8000-00805f9b34fb`;
+  return String(uuid).toLowerCase();
+}
+
+/**
+ * Minimal adapter over the native plugin. It mirrors the BleClient calls used
+ * by this file, but talks to the registered plugin directly and subscribes to
+ * the exact event keys the native layer emits.
+ */
+const BleBridge = {
+  async initialize() {
+    await nativePlugin().initialize();
+  },
+  async requestDevice(options) {
+    return nativePlugin().requestDevice(options);
+  },
+  async connect({ deviceId }) {
+    await nativePlugin().connect({ deviceId });
+  },
+  async getServices({ deviceId }) {
+    return nativePlugin().getServices({ deviceId });
+  },
+  async write(options) {
+    await nativePlugin().write(options);
+  },
+  async writeWithoutResponse(options) {
+    await nativePlugin().writeWithoutResponse(options);
+  },
+  async getConnectedDevices(options) {
+    return nativePlugin().getConnectedDevices(options);
+  },
+  /**
+   * Native notifications arrive on
+   * `notification|<device>|<service>|<characteristic>` with `{ value }`.
+   */
+  async startNotifications({ deviceId, service, characteristic }, callback) {
+    const plugin = nativePlugin();
+    const key = `notification|${deviceId}|${normalizeUuid(service)}|${normalizeUuid(characteristic)}`;
+    const handle = await plugin.addListener(key, (event) => callback(event?.value));
+    await plugin.startNotifications({ deviceId, service, characteristic });
+    return handle;
+  },
+  async stopNotifications({ deviceId, service, characteristic }) {
+    await nativePlugin().stopNotifications({ deviceId, service, characteristic });
+  },
+  /** Native disconnects arrive on `disconnected|<device>` with no payload. */
+  async onDisconnect(deviceId, callback) {
+    return nativePlugin().addListener(`disconnected|${deviceId}`, () => callback(deviceId));
+  }
+};
+
+/** Loads the native BLE bridge (native builds only). */
 async function loadBleClient() {
-  if (BleClient) return BleClient;
-  const mod = await import('@capacitor-community/bluetooth-le');
-  BleClient = mod.BleClient;
-  return BleClient;
+  return BleBridge;
 }
 
 /** UUIDs are compared case-insensitively and may arrive in short or long form. */
@@ -93,23 +151,16 @@ class NativeCharacteristic {
   async startNotifications() {
     if (this._notifying) return;
     const client = await loadBleClient();
-    await client.startNotifications({
-      deviceId: this.deviceId,
-      service: this.serviceUuid,
-      characteristic: this.uuid
-    });
-    // The plugin emits every notification on a single 'read' listener. Each
-    // characteristic subscribes and filters for its own device/characteristic.
-    const handle = await client.addListener('read', (result) => {
-      if (!result || result.deviceId !== this.deviceId) return;
-      if (result.characteristic && result.characteristic !== this.uuid) return;
-      const view = toDataView(result.value);
-      const event = { target: { value: view } };
-      for (const cb of this._listeners) {
-        try { cb(event); } catch (_) {}
+    this._listenerHandle = await client.startNotifications(
+      { deviceId: this.deviceId, service: this.serviceUuid, characteristic: this.uuid },
+      (value) => {
+        const view = toDataView(value);
+        const event = { target: { value: view } };
+        for (const cb of this._listeners) {
+          try { cb(event); } catch (_) {}
+        }
       }
-    });
-    this._listenerHandle = handle;
+    );
     this._notifying = true;
   }
 
@@ -124,6 +175,7 @@ class NativeCharacteristic {
       });
       if (this._listenerHandle?.remove) await this._listenerHandle.remove();
     } catch (_) {}
+    this._listenerHandle = null;
     this._notifying = false;
   }
 
@@ -195,9 +247,13 @@ class NativeBluetoothDevice {
     this.id = deviceId;
     this.name = name || '';
     this._listeners = new Set();
+    this._disconnectHandle = null;
     this.gatt = {
       connect: async () => {
         const client = await loadBleClient();
+        if (!this._disconnectHandle) {
+          this._disconnectHandle = await client.onDisconnect(this.id, () => this._notifyDisconnected());
+        }
         await client.connect({ deviceId: this.id });
         return this._server();
       }
@@ -241,19 +297,6 @@ class NativeBluetoothDevice {
 /** Devices already known to the native layer, keyed by device id. */
 const knownDevices = new Map();
 
-/** Bridges the plugin's global 'disconnected' event onto per-device listeners. */
-let disconnectBridgeInstalled = false;
-
-async function installDisconnectBridge() {
-  if (disconnectBridgeInstalled) return;
-  disconnectBridgeInstalled = true;
-  const client = await loadBleClient();
-  await client.addListener('disconnected', (data) => {
-    const device = knownDevices.get(data?.deviceId);
-    if (device) device._notifyDisconnected();
-  });
-}
-
 const bluetoothPolyfill = {
   get availability() {
     return { value: true };
@@ -262,7 +305,6 @@ const bluetoothPolyfill = {
   async requestDevice(options = {}) {
     const client = await loadBleClient();
     await client.initialize();
-    await installDisconnectBridge();
 
     // Web Bluetooth filters accept either service UUIDs or a name prefix.
     // The native chooser filters by service list and a single name prefix,
@@ -301,7 +343,6 @@ const bluetoothPolyfill = {
   async getDevices() {
     const client = await loadBleClient();
     await client.initialize();
-    await installDisconnectBridge();
     try {
       const result = await client.getConnectedDevices({ services: [] });
       const devices = result?.devices || [];

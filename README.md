@@ -6,7 +6,7 @@ A web-based app for creative predictions and printing.
 
 - **Handwritten Predictions**: every prediction is drawn from real pen strokes — a built-in single-stroke alphabet, or your own handwriting recorded stroke-by-stroke
 - **12 Input Modes**: Image Print, Observing, Notes, Draw, Swipe, Keyboard, Swami, API, Voice, Eyes, Magic Square, Clock
-- **Thermal Printer Support**: ESC/POS and TSPL protocols via Web Bluetooth and Web Serial
+- **Thermal Printer Support**: ESC/POS and TSPL protocols via CoreBluetooth on iOS, or Web Bluetooth / Web Serial in a browser
 - **Template System**: Multiple paper types, per-template fields and glyphs, enable/disable switches, import/export
 - **Configurable API Mode**: HTTP endpoint polling plus deep-link and `postMessage` input
 - **Magic Square & Clock**: separate handwritten features for a 4×4 magic square and an analog clock, with visible inputs and live previews
@@ -34,6 +34,7 @@ wonderful-app/
 │   │   ├── hand-alphabet.js # Built-in "Wonderful Hand" alphabet
 │   │   ├── hand-capture.js # Guided handwriting recorder
 │   │   ├── ble-capacitor.js # Web Bluetooth polyfill for the native build
+│   │   ├── speech.js  # Native speech recognition + Web Speech fallback
 │   │   ├── ocr.js     # OCR abstraction (TextDetector / native Vision)
 │   │   └── selftest.html # Browser integration tests (handwriting + print)
 │   └── icons/         # SVG icons
@@ -118,7 +119,7 @@ node tools/make-icons.mjs
 For reverse engineering analysis and screenshot comparison:
 1. Visit the test routes above
 2. Use REA's browser capture functionality to analyze the UI
-3. Compare against the reference app for design verification
+3. Compare screenshots across builds for design verification
 
 ## Technical Details
 
@@ -126,8 +127,8 @@ For reverse engineering analysis and screenshot comparison:
 
 - **ESC/POS**: Standard thermal printer protocol
 - **TSPL**: Label printer protocol
-- **Transport**: Web Bluetooth (BLE) and Web Serial (USB/Serial bridge)
-- **Connectivity**: Ported from the reference app's `Printer.java` and `BluetoothScanActivity.java`:
+- **Transport**: CoreBluetooth in the native iOS app; Web Bluetooth (BLE) and Web Serial (USB/Serial bridge) in a browser
+- **Connectivity**: BLE GATT and classic SPP transports:
   - BLE service UUID `0000ff00-0000-1000-8000-00805f9b34fb`
   - Notify characteristics `ff03` and `ff01` for battery replies
   - Transport routing by device name prefix: `A50`, `A80`, `A81`, `L11`, `L12`, `L2`, `L3`, `L4`, `L50`, `L80`, `L90` → BLE; others → classic SPP (via Web Serial bridge)
@@ -234,8 +235,8 @@ hidden modes are removed from Home immediately.
 6. Keyboard - Typed predictions, including a paired Bluetooth keyboard
 7. Swami - Digital nail-writer keypad
 8. API - Configurable HTTP endpoint, deep link, and `postMessage`
-9. Voice - Web Speech dictation (browser dependent)
-10. Eyes - Camera OCR via `TextDetector` (browser dependent)
+9. Voice - Native speech recognition on iOS; Web Speech dictation in browsers that expose it
+10. Eyes - Camera OCR via `TextDetector` (browser dependent; native OCR is a planned seam)
 11. Magic Square - Handwritten 4×4 square from a visible total
 12. Clock - Hand-sketched analog clock from a visible time
 
@@ -286,7 +287,7 @@ similar shapes such as B and 8 or D and 0.
 | Bluefy on iOS | Web Bluetooth | limited | none | Free browser fallback |
 
 Known web limitations: classic Bluetooth SPP printers need a USB/serial bridge
-because Safari does not expose SPP; Voice and Eyes depend on browser APIs; the
+because Safari does not expose SPP; in the web build, Voice and Eyes depend on browser APIs; the
 native passcode lock, multiple simultaneous printers, playlist auto-advance and
 the full native template designer are not replicated. **In the native iOS app,
 BLE printing works directly** — the polyfill maps the Web Bluetooth calls onto

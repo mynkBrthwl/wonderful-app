@@ -1,11 +1,10 @@
-# Glyphs Web App — Project Summary
+# Wonderful App — Project Summary
 
 ## What this is
 
-`glyphs-web` is an independent browser reimplementation of the core workflows in
-This app runs as a PWA and
-prints to real thermal printers where the browser exposes the required hardware
-APIs.
+`wonderful-app` is an independent app for creating and printing physical
+predictions. It runs as a native iOS app (Capacitor) and as a PWA, and prints to
+real thermal printers through the hardware APIs available on each platform.
 
 The authoritative, feature-by-feature behaviour and parity documentation is
 **[docs/FEATURES.md](docs/FEATURES.md)**. This file is a short project status
@@ -33,7 +32,8 @@ summary; it intentionally does not claim exact native parity.
 - If every template is off, modes explain that a template must be enabled
 - Mode visibility switches under Settings → Modes hide Home tiles immediately
 - All twelve tiles are present (the original ten modes plus Magic Square and
-  Clock); Voice and Eyes show clear warnings when the browser API is unavailable
+  Clock); Voice works in the native iOS app and in browsers with the Web Speech
+  API, and Eyes shows a clear warning when no detector is available
 
 ### API Mode
 - Endpoint configurable in **Settings → API endpoint** or **API Mode**
@@ -59,7 +59,7 @@ summary; it intentionally does not claim exact native parity.
 - `src/js/selftest.html`: handwriting and print integration checks
 - `src/js/capturetest.html`: synthetic pointer capture test
 
-## Not identical to native Glyphs Pro
+## Known gaps
 
 These are the known gaps; they are documented rather than silently claimed as
 implemented:
@@ -67,7 +67,7 @@ implemented:
 - **Observing** prints a library photo or reveals a typed prediction; it does not
   replicate any native camera/scene automation beyond the optional timed trigger
 - **URL Scheme** is represented by a web deep link and `postMessage`, because a
-  browser cannot register a custom `glyphs://` handler
+  browser cannot register a custom `wonderfulapp://` handler
 - **Multiple simultaneous printers** and per-printer template assignment are
   not implemented; one printer is active at a time
 - **Playlist mode** stores, edits and displays rank but does not auto-advance
@@ -79,8 +79,9 @@ implemented:
 - **Logos/graphics/image layers** can be rendered by the template engine but
   there is no editor UI to add them
 - **Passcode lock** is a temporary screen blur, not a native lock
-- **Voice** requires Web Speech; **Eyes** requires `TextDetector`; both are
-  unavailable in iOS Safari
+- **Voice** uses the native speech plugin on iOS; in a browser it requires Web
+  Speech. **Eyes** requires `TextDetector` in the web build; native OCR is a
+  planned seam
 - Classic SPP Bluetooth printers need a USB/serial bridge in Safari
 - **iPhone/iPad BLE printing requires Bluefy** (or a native build): Safari does
   not expose Web Bluetooth. The app shows setup steps under Settings → Printing

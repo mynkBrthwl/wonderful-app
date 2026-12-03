@@ -9,6 +9,7 @@
 import { renderTemplate, randomLotto, PAPER } from './templates.js';
 import { printer } from './printer.js';
 import { recognizeGesture } from './gesture-recognizer.js';
+import { createRecognizer, hasSpeech, UNSUPPORTED_MESSAGE } from './speech.js';
 import {
   renderMagicSquare, renderClock, parseTime, formatTime, MAGIC_MIN
 } from './reveals.js';
@@ -20,7 +21,6 @@ export const h = (tag, attrs = {}, ...children) => {
   for (const [k, v] of Object.entries(attrs)) {
     if (v == null || v === false) continue;
     if (k === 'class') el.className = v;
-    else if (k === 'html') el.innerHTML = v;
     else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2), v);
     else if (k === 'value') el.value = v;
     else if (k === 'checked') el.checked = !!v;
@@ -738,7 +738,7 @@ function apiMode() {
     type: 'url',
     class: 'field',
     style: 'min-height:0;padding:10px;font-size:13px',
-    placeholder: 'https://example.com/glyphs-api',
+    placeholder: 'https://example.com/api',
     value: savedEndpoint(),
     autocomplete: 'off',
     autocapitalize: 'off',
@@ -845,8 +845,10 @@ function apiMode() {
     .find(v => v != null && v !== '');
   if (incoming) receive(incoming, 'URL scheme');
 
-  // Companion apps / iframes can also push a value directly.
+  // Companion apps / iframes can also push a value directly. Only messages
+  // from this origin (or a null origin, as used by native bridges) are trusted.
   const onMessage = (e) => {
+    if (e.origin && e.origin !== window.location.origin) return;
     const v = pickValue(e.data);
     if (v) receive(v, 'postMessage');
   };
@@ -872,25 +874,56 @@ function voiceMode() {
   const wrap = h('div');
   const btn = h('button', { class: 'tool', style: 'font-size:15px;padding:12px 18px' }, '🎙  Start listening');
   const out = h('div', { class: 'mono mt', style: 'font-size:17px;color:var(--gold);min-height:30px' });
-  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  let rec = null;
+  let listening = false;
 
-  if (!SR) {
-    wrap.append(h('p', { class: 'warn' }, 'Voice input needs the Web Speech API, which Safari on iOS does not expose. Use Keyboard, Notes or Swami Mode instead.'));
+  const setListening = (value) => {
+    listening = value;
+    btn.textContent = value ? '🎙  Listening…' : '🎙  Start listening';
+  };
+
+  if (!hasSpeech()) {
+    wrap.append(h('p', { class: 'warn' }, UNSUPPORTED_MESSAGE));
   } else {
-    const rec = new SR();
-    rec.continuous = false; rec.interimResults = true; rec.lang = 'en-US';
-    rec.onresult = (e) => {
-      let t = '';
-      for (let i = e.resultIndex; i < e.results.length; i++) t += e.results[i][0].transcript;
-      out.textContent = t;
-      ctx.setValues([t]);
-    };
-    rec.onerror = () => { out.textContent = 'Voice input unavailable.'; };
-    btn.addEventListener('click', () => { out.textContent = ''; rec.start(); btn.textContent = '🎙  Listening…'; });
-    rec.onend = () => { btn.textContent = '🎙  Start listening'; };
+    btn.addEventListener('click', async () => {
+      if (listening) {
+        await rec?.stop();
+        return;
+      }
+      out.textContent = '';
+      if (rec) {
+        try { await rec.destroy(); } catch (_) {}
+      }
+      rec = createRecognizer({
+        language: 'en-US',
+        onResult: (text) => {
+          out.textContent = text;
+          ctx.setValues([text]);
+        },
+        onEnd: () => setListening(false),
+        onError: (message) => {
+          out.textContent = message || 'Voice input unavailable.';
+          setListening(false);
+        }
+      });
+      try {
+        await rec.start();
+        setListening(true);
+      } catch (err) {
+        out.textContent = err?.message || 'Voice input unavailable.';
+        setListening(false);
+        try { await rec?.destroy(); } catch (_) {}
+      }
+    });
   }
+
   wrap.append(h('p', { class: 'hint' }, 'Control printing using voice input.'), btn, out);
-  return { title: 'Voice Mode', body: wrap, onAction: () => { if (out.textContent) { ctx.setValues([out.textContent]); printCurrent(); } } };
+  return {
+    title: 'Voice Mode',
+    body: wrap,
+    onAction: () => { if (out.textContent) { ctx.setValues([out.textContent]); printCurrent(); } },
+    cleanup: () => { rec?.destroy(); }
+  };
 }
 
 /* ═══ 10. Eyes ═════════════════════════════════════════════ */

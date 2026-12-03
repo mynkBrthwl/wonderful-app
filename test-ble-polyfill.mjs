@@ -91,11 +91,7 @@ FakeBleClient._listeners = {};
 
 /* ── Load the polyfill with the plugin stubbed ───────────────── */
 
-const source = fs.readFileSync(polyfillPath, 'utf8')
-  .replace(
-    /await import\('@capacitor-community\/bluetooth-le'\)/,
-    "await import('data:text/javascript,export const BleClient=globalThis.__FakeBleClient')"
-  );
+const source = fs.readFileSync(polyfillPath, 'utf8');
 
 const context = vm.createContext({
   globalThis: {},
@@ -109,26 +105,17 @@ const context = vm.createContext({
   __FakeBleClient: FakeBleClient
 });
 context.globalThis = context;
-context.window.Capacitor = { isNativePlatform: () => true };
+context.window.Capacitor = {
+  isNativePlatform: () => true,
+  Plugins: { BluetoothLe: FakeBleClient }
+};
 context.window.navigator = context.navigator;
-
-/* Serves the stubbed plugin for the dynamic import inside the polyfill. */
-const pluginModule = new vm.SyntheticModule(
-  ['BleClient'],
-  function () { this.setExport('BleClient', FakeBleClient); },
-  { context, identifier: 'plugin-stub' }
-);
-await pluginModule.evaluate();
 
 const mod = new vm.SourceTextModule(source, {
   context,
-  identifier: polyfillPath,
-  importModuleDynamically: async (specifier) => {
-    if (specifier.startsWith('data:text/javascript')) return pluginModule;
-    throw new Error(`unexpected import of ${specifier}`);
-  }
+  identifier: polyfillPath
 });
-await mod.link(() => { throw new Error('unexpected static import'); });
+await mod.link(() => { throw new Error('unexpected import'); });
 await mod.evaluate();
 
 const { installBluetoothPolyfill } = mod.namespace;
@@ -214,38 +201,34 @@ const startCall = calls.find((c) => c[0] === 'startNotifications');
 check('startNotifications uses the object form',
   startCall && startCall[1].deviceId === 'dev-1' && startCall[1].characteristic === BLE_NOTIFY,
   JSON.stringify(startCall));
-check('a read listener is registered', calls.some((c) => c[0] === 'addListener' && c[1] === 'read'));
 
-/* The plugin emits notifications through the 'read' listener. */
-notificationCb = FakeBleClient._listeners.read;
-check('read listener is installed', typeof notificationCb === 'function');
+const notifyKey = `notification|dev-1|${BLE_SERVICE}|${BLE_NOTIFY}`;
+check('a per-characteristic notification listener is registered',
+  calls.some((c) => c[0] === 'addListener' && c[1] === notifyKey),
+  JSON.stringify(calls.filter((c) => c[0] === 'addListener')));
 
-notificationCb({
-  deviceId: 'dev-1',
-  service: BLE_SERVICE,
-  characteristic: BLE_NOTIFY,
-  value: new DataView(Uint8Array.from([88]).buffer)
-});
+/* The native plugin emits notifications through the per-characteristic key. */
+notificationCb = FakeBleClient._listeners[notifyKey];
+check('notification listener is installed', typeof notificationCb === 'function');
+
+notificationCb({ value: new DataView(Uint8Array.from([88]).buffer) });
 check('notification callback fires', received !== null);
 check('notification value is a DataView', received instanceof DataView);
 check('notification byte value correct', received && received.getUint8(0) === 88,
   received ? String(received.getUint8(0)) : 'none');
 
-/* Notifications for another device must not leak into this one. */
-received = null;
-notificationCb({
-  deviceId: 'other-device',
-  service: BLE_SERVICE,
-  characteristic: BLE_NOTIFY,
-  value: new DataView(Uint8Array.from([99]).buffer)
-});
-check('notifications for other devices are ignored', received === null);
+/* A listener for another device must not share this characteristic's key. */
+check('notification key is scoped to the device',
+  !Object.keys(FakeBleClient._listeners).includes(
+    `notification|other-device|${BLE_SERVICE}|${BLE_NOTIFY}`));
 
 /* ── Disconnect bridging ─────────────────────────────────────── */
 
 let disconnected = false;
 device.addEventListener('gattserverdisconnected', () => { disconnected = true; });
-FakeBleClient._listeners.disconnected({ deviceId: 'dev-1' });
+const disconnectCb = FakeBleClient._listeners['disconnected|dev-1'];
+check('disconnect listener is registered', typeof disconnectCb === 'function');
+disconnectCb();
 check('disconnect event reaches the device listener', disconnected === true);
 
 /* ── getDevices ──────────────────────────────────────────────── */

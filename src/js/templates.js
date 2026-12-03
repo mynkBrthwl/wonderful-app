@@ -35,25 +35,25 @@ export const PAPER = {
 };
 
 /**
- * Seed templates — names mirror common prediction-paper formats
- * (*master api, *Premier Inn, … AMC Ticket, 5 aus 50 lotto …).
+ * Seed templates — generic prediction-paper layouts (receipt, ticket,
+ * slip). Names are intentionally generic: no third-party business names.
  */
 export function seedTemplates() {
   return [
-    { id: 'master-api', name: '*master api', glyph: 'icon',     paper: 'receipt',  fields: ['Prediction', 'Date'], playlistRank: null, enabled: true },
-    { id: 'premier-inn', name: '*Premier Inn', glyph: 'icon',    paper: 'ticket',   fields: ['Guest name', 'Room number'], playlistRank: null, enabled: true },
+    { id: 'master-api', name: '*Master API', glyph: 'icon',     paper: 'receipt',  fields: ['Prediction', 'Date'], playlistRank: null, enabled: true },
+    { id: 'hotel-receipt', name: '*Hotel Receipt', glyph: 'icon',    paper: 'ticket',   fields: ['Guest name', 'Room number'], playlistRank: null, enabled: true },
     { id: 'special-api', name: '*Special API multi-input shared', glyph: 'icon', paper: 'receipt', fields: ['Title', 'Value'], playlistRank: null, enabled: true },
     { id: '123abc', name: '123ABC', glyph: 'text',          paper: 'slip',     fields: ['Prediction'], playlistRank: null, enabled: true },
     { id: '3-word-prediction', name: '3 word prediction', glyph: 'text', paper: 'receipt', fields: ['Word 1', 'Word 2', 'Word 3'], playlistRank: null, enabled: true },
     { id: '3-words', name: '3 words', glyph: 'text',          paper: 'slip',     fields: ['Word 1', 'Word 2', 'Word 3'], playlistRank: null, enabled: true },
     { id: '4-word-test', name: '4 word test', glyph: 'text',   paper: 'slip',     fields: ['Word 1', 'Word 2', 'Word 3', 'Word 4'], playlistRank: null, enabled: true },
-    { id: '5aus50', name: '5 aus 50 lotto', glyph: 'number',  paper: 'ticket',   fields: ['Draw 1', 'Draw 2', 'Draw 3', 'Draw 4', 'Draw 5'], playlistRank: null, enabled: true },
-    { id: 'acrostics-vrtx', name: 'ACROSTICS NameForge VRTX', glyph: 'text', paper: 'receipt', fields: ['Acrostic line'], playlistRank: null, enabled: true },
-    { id: 'amc-ticket', name: 'AMC Ticket', glyph: 'ticket',   paper: 'ticket',   fields: ['AMC', 'Title', 'Seat', 'Date'], playlistRank: null, enabled: true }
+    { id: 'lotto-5of50', name: '5 of 50 lotto', glyph: 'number',  paper: 'ticket',   fields: ['Draw 1', 'Draw 2', 'Draw 3', 'Draw 4', 'Draw 5'], playlistRank: null, enabled: true },
+    { id: 'acrostic-name', name: 'Acrostic name', glyph: 'text', paper: 'receipt', fields: ['Acrostic line'], playlistRank: null, enabled: true },
+    { id: 'cinema-ticket', name: 'Cinema Ticket', glyph: 'ticket',   paper: 'ticket',   fields: ['Cinema', 'Title', 'Seat', 'Date'], playlistRank: null, enabled: true }
   ];
 }
 
-/** Generates a 5-number lotto set (the "5 aus 50" style). */
+/** Generates a 5-number lotto set. */
 export function randomLotto(count = 5, max = 50) {
   const set = new Set();
   while (set.size < count) set.add(1 + Math.floor(Math.random() * max));
@@ -76,7 +76,6 @@ function mulberry32(seed) {
 
 /**
  * Draws a crumpled-paper edge effect along the bottom of a receipt.
- * Uses the same idea as the reference's crumple receipt preview.
  */
 function crumple(ctx, w, h, seed = CRUMPLE_SEED) {
   const rnd = mulberry32(seed);

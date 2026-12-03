@@ -25,6 +25,7 @@ const requiredFiles = [
   'src/js/hand-alphabet.js',
   'src/js/hand-capture.js',
   'src/js/ble-capacitor.js',
+  'src/js/speech.js',
   'src/js/ocr.js',
   'src/js/selftest.html',
   'src/js/capturetest.html',
@@ -32,6 +33,7 @@ const requiredFiles = [
   'docs/FEATURES.md',
   'capacitor.config.json',
   'package.json',
+  'LICENSE',
   'scripts/apply_permissions.py',
   'scripts/create_scheme.py',
   'ios/App/App.xcodeproj/project.pbxproj',
@@ -355,7 +357,7 @@ try {
   console.log('❌ Swipe gesture test failed:', e.message);
 }
 
-/* ── Printer connectivity (reference Printer.java / BluetoothScanActivity) ── */
+/* ── Printer connectivity (ff00 BLE profile / SPP routing) ── */
 try {
   const p = await import('./src/js/printer.js');
   const needed = [
@@ -372,15 +374,15 @@ try {
   const uuidOk = p.BLE_SERVICE === '0000ff00-0000-1000-8000-00805f9b34fb' &&
     p.BLE_NOTIFY_A === '0000ff03-0000-1000-8000-00805f9b34fb' &&
     p.BLE_NOTIFY_B === '0000ff01-0000-1000-8000-00805f9b34fb';
-  console.log(uuidOk ? '✅ BLE UUIDs match the reference (ff00 / ff03 / ff01)'
-    : '❌ BLE UUIDs diverge from the reference');
+  console.log(uuidOk ? '✅ BLE UUIDs match the ff00 profile (ff00 / ff03 / ff01)'
+    : '❌ BLE UUIDs do not match the ff00 profile');
 
   const routeOk = p.isBlePrinterName('L2_0099123') && p.isBlePrinterName('A80_5F3A') &&
     !p.isBlePrinterName('Nexa_7CA2') &&
     p.transportForName('L11_BT') === 'ble' &&
     p.transportForName('Nexa_7CA2') === 'serial';
-  console.log(routeOk ? '✅ transport routing matches the reference router (BLE families vs SPP)'
-    : '❌ transport routing diverges from the reference');
+  console.log(routeOk ? '✅ transport routing splits BLE families from SPP'
+    : '❌ transport routing is inconsistent');
 
   const svc = new p.PrinterService();
   const shutOk = svc.autoShutMinutes === 0 && svc.remembered === null;
@@ -552,8 +554,54 @@ try {
   console.log('❌ Print transport test failed:', e.message);
 }
 
+/* ── Native speech seam ─────────────────────────────────────── */
+try {
+  const calls = [];
+  let resultCb = null;
+  let stateCb = null;
+  const plugin = {
+    async available() { return { available: true }; },
+    async checkPermissions() { return { speechRecognition: 'granted' }; },
+    async requestPermissions() { return { speechRecognition: 'granted' }; },
+    async addListener(event, cb) {
+      if (event === 'partialResults') resultCb = cb;
+      if (event === 'listeningState') stateCb = cb;
+      return { remove: async () => {} };
+    },
+    async start(opts) { calls.push(['start', opts]); },
+    async stop() { calls.push(['stop']); }
+  };
+  globalThis.window = { Capacitor: { Plugins: { SpeechRecognition: plugin } } };
+
+  const speech = await import('./src/js/speech.js');
+  let heard = '';
+  let ended = 0;
+  const rec = speech.createRecognizer({
+    onResult: (text) => { heard = text; },
+    onEnd: () => { ended++; }
+  });
+  await rec.start();
+  resultCb({ matches: ['hello world'] });
+  await rec.stop();
+  stateCb({ status: 'stopped' });
+
+  const startOpts = calls.find((c) => c[0] === 'start')?.[1] || {};
+  const ok = speech.hasNativeSpeech() && speech.hasSpeech() &&
+    heard === 'hello world' && ended === 1 &&
+    startOpts.partialResults === true && startOpts.language === 'en-US' &&
+    calls.some((c) => c[0] === 'stop');
+  console.log(ok
+    ? '✅ native speech recognizer is wired (partial results + stop)'
+    : '❌ native speech recognizer is not wired');
+  if (!ok) process.exitCode = 1;
+  delete globalThis.window;
+} catch (e) {
+  console.log('❌ Speech test failed:', e.message);
+  process.exitCode = 1;
+}
+
 console.log('\n🚀 Test complete!');
 console.log('\n📸 For REA analysis:');
 console.log('1. Visit http://localhost:8080/');
 console.log('2. Use browser capture in REA to analyze each screen');
-console.log('3. Compare against the reference design for verification');
+console.log('3. Compare screenshots across builds for verification');

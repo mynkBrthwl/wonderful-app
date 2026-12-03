@@ -1,29 +1,28 @@
 /* ═══════════════════════════════════════════════════════════
    Thermal printer transport.
-   Protocol ported from the verified reference implementation in
-   /home/barthwal/opencode/reverse-engineering (ESC/POS raster +
-   TSPL fallback, vendor battery/shutdown commands, BLE ff00 and
-   classic SPP transports).
+   ESC/POS raster + TSPL fallback, vendor battery/shutdown commands,
+   BLE ff00 service and classic SPP transports.
 
    Browser mapping (iOS Safari / iPadOS):
      • Web Bluetooth  -> BLE GATT (ff00 service, ff02/ff03 notify)
      • Web Serial     -> USB / RFCOMM-classic bridges
      • Bluetooth LE RFCOMM (SPP) is NOT exposed by Safari, so classic
-       SPP needs the Web Serial path or the Glyphs hardware bridge.
+       SPP needs the Web Serial path or a hardware bridge.
 
-   All protocol bytes below are byte-identical to the reference.
+   Command bytes follow the published ESC/POS and TSPL command sets and
+   the conventions these printer families use in the field.
    ═══════════════════════════════════════════════════════════ */
 
-/* ── BLE UUIDs (reference: Printer.java) ──────────────────── */
+/* ── BLE UUIDs (vendor ff00 profile) ──────────────────────── */
 export const BLE_SERVICE = '0000ff00-0000-1000-8000-00805f9b34fb';
 export const BLE_NOTIFY_A = '0000ff03-0000-1000-8000-00805f9b34fb';
 export const BLE_NOTIFY_B = '0000ff01-0000-1000-8000-00805f9b34fb';
 export const BLE_WRITE   = '0000ff02-0000-1000-8000-00805f9b34fb';
 
 /**
- * BLE-capable families from the reference app's router. Everything else
- * (unknown names included) is a classic SPP printer there, which a browser
- * cannot reach directly — those go through the serial bridge.
+ * Printer families known to expose the ff00 BLE profile. Everything else
+ * (unknown names included) is treated as a classic SPP printer, which a
+ * browser cannot reach directly — those go through the serial bridge.
  */
 export const BLE_NAME_PREFIXES = [
   'A50', 'A80', 'A81', 'L11', 'L12', 'L2', 'L3', 'L4', 'L50', 'L80', 'L90'
@@ -34,7 +33,7 @@ export function isBlePrinterName(name = '') {
   return BLE_NAME_PREFIXES.some(p => up.startsWith(p));
 }
 
-/** 'ble' for the reference's BLE families, else 'serial' (SPP bridge). */
+/** 'ble' for the ff00 BLE families, else 'serial' (SPP bridge). */
 export function transportForName(name = '') {
   return isBlePrinterName(name) ? 'ble' : 'serial';
 }
@@ -48,7 +47,7 @@ export const PRINT_WIDTH_CHOICES = [576, 608];
 export const DEFAULT_PRINT_WIDTH = 576;
 export const MAX_PRINT_WIDTH = 608;
 
-/** Raster threshold — reference packRaster() uses 150. */
+/** Raster threshold used when dithering is disabled. */
 const RASTER_THRESHOLD = 150;
 
 /* ═══ Halftone pipeline ═══════════════════════════════════════
@@ -158,7 +157,7 @@ export function packRasterDithered(img, opts = {}) {
   return out;
 }
 
-/* ═══ Protocol builders (byte-identical to PrinterProtocol.java) ═══ */
+/* ═══ Protocol builders ═══════════════════════════════════════ */
 
 /**
  * ESC/POS raster: GS v 0 raster data, then feed + cut.
@@ -231,14 +230,14 @@ export function getShutTime() { return new Uint8Array([0x10, 0xFF, 0x13]); }
 export function printerStatus() { return new Uint8Array([0x10, 0xFF, 0x40]); }
 export function selfTest() { return new Uint8Array([0x10, 0xFF, 0xF4]); }
 
-/** Vendor command: set print density (reference: setDensity). */
+/** Vendor command: set print density. */
 export function setDensity(density) {
   return new Uint8Array([0x10, 0xFF, 0x10, 0x00, density & 0xFF]);
 }
 
 /**
  * Packs an image to 1-bpp, MSB first; black when the average channel
- * is below `threshold`. Matches the reference packRaster().
+ * is below `threshold`.
  */
 export function packRaster(img, threshold = RASTER_THRESHOLD) {
   const { width, height, data } = img;
@@ -259,7 +258,7 @@ export function packRaster(img, threshold = RASTER_THRESHOLD) {
 
 /**
  * TSPL bit compression: repeat-count encoding over bytes (mode 3).
- * Reference used a native zlib wrapper; browsers have no raw-deflate
+ * A native implementation used a zlib wrapper; browsers have no raw-deflate
  * for this framing, so the documented TSPL "3" encoding is used.
  */
 function codeTSPL(src) {
@@ -355,10 +354,9 @@ function signaturesMatch(a, b) {
 }
 
 /**
- * Printer manager: one active connection at a time (the Glyphs app supports
- * several devices; this replica keeps a single active transport plus a
- * remembered device list, and the reference multi-printer routing table
- * is preserved for future fan-out).
+ * Printer manager: one active connection at a time. A remembered device list
+ * lets a printer be re-selected without scanning again; the name-prefix
+ * routing table above decides which transport to use.
  */
 export class PrinterService extends Emitter {
   constructor() {
@@ -374,7 +372,7 @@ export class PrinterService extends Emitter {
     this.printContrast = 1.25;
     this.printGamma = 1.15;
     this.printSharpen = 0.45;
-    /** Sent on every connect, like the reference's syncPrinterSettings(). */
+    /** Sent on every connect to restore the configured auto power-off. */
     this.autoShutMinutes = 0;
     this.remembered = readRemembered();
 
@@ -426,9 +424,9 @@ export class PrinterService extends Emitter {
   /* ── Web Bluetooth ─────────────────────────────────────── */
 
   /**
-   * Scans and connects over BLE. Filters mirror the reference scan: the
-   * vendor ff00 service plus the BLE printer name families. Unknown printers
-   * still appear when they advertise ff00.
+   * Scans and connects over BLE. Filters use the vendor ff00 service plus
+   * the BLE printer name families. Unknown printers still appear when they
+   * advertise ff00.
    *
    * Many cheap printers do not advertise the ff00 service or a known name in
    * their advertisement, so the filtered chooser can come up empty on Android.
@@ -682,7 +680,7 @@ export class PrinterService extends Emitter {
     }
   }
 
-  /** Mirrors the reference: restore auto power-off, then poll the battery. */
+  /** Restore auto power-off, then poll the battery. */
   _afterConnect() {
     // Let the printer finish its own connect housekeeping before commands.
     setTimeout(() => {

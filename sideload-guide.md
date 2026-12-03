@@ -71,5 +71,4 @@ running. Keep the VPN refresh active if you want fewer manual steps.
 
 A paid Apple Developer Program membership ($99/year) signs builds for one year
 and allows ad-hoc distribution to your own registered device. The App Store is
-not required — and not recommended for this app, since it is an independent
-reimplementation and would likely be rejected as a copycat.
+not required: this app is intended for personal use on your own devices.

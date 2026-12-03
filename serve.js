@@ -174,9 +174,11 @@ const server = http.createServer((req, res) => {
   if (url === '/') url = '/index.html';
   if (url === '/test') url = '/src/js/test-app.html';
 
-  // prevent path traversal
+  // prevent path traversal (compare relative paths so sibling directories
+  // such as `wonderful-app-private` cannot pass a bare prefix check)
   const filePath = path.normalize(path.join(ROOT, url));
-  if (!filePath.startsWith(ROOT)) {
+  const relative = path.relative(ROOT, filePath);
+  if (relative.startsWith('..') || path.isAbsolute(relative)) {
     res.writeHead(403, { 'Content-Type': 'text/plain' });
     res.end('Forbidden');
     return;

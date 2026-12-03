@@ -5,11 +5,12 @@
   "main": "index.html",
   "scripts": {
     "build": "npm run copy:www",
-    "copy:www": "rm -rf www && mkdir -p www && cp -r index.html manifest.webmanifest assets src www/",
+    "copy:www": "rm -rf www && mkdir -p www && cp -r index.html manifest.webmanifest assets src www/ && rm -f www/src/js/selftest.html www/src/js/test-app.html www/src/js/capturetest.html",
     "cap:sync": "npx cap sync ios",
     "test": "node test.mjs",
     "test:ble": "node --experimental-vm-modules test-ble-polyfill.mjs",
-    "test:all": "node test.mjs && npm run test:ble"
+    "test:all": "node test.mjs && npm run test:ble",
+    "serve": "node serve.js"
   },
   "keywords": [
     "creative",

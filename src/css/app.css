@@ -1,11 +1,11 @@
 /* ═══════════════════════════════════════════════════════════
-   GLYPHS — iOS webapp replica
+   WONDERFUL APP — iOS web app
    Design system:
    pure-black canvas, gold accent, iOS-native sheet chrome.
    ═══════════════════════════════════════════════════════════ */
 
 :root {
-  /* Gold ramp sampled from the Glyphs Pro wordmark / icon */
+  /* Gold accent ramp */
   --gold:        #C9A227;
   --gold-light:  #E3C25C;
   --gold-dim:    #8A6E1B;
@@ -81,8 +81,8 @@ input, textarea, select { font: inherit; color: inherit; }
 .splash-mark svg { width: 100%; height: 100%; display: block; }
 .splash-word {
   margin-top: 18px;
-  font-size: 30px; font-weight: 700; letter-spacing: .34em;
-  color: var(--gold); text-indent: .34em;
+  font-size: clamp(18px, 5.6vw, 26px); font-weight: 700; letter-spacing: .18em;
+  color: var(--gold); text-indent: .18em;
 }
 .splash-foot {
   position: absolute; bottom: calc(28px + var(--safe-b));
@@ -104,9 +104,9 @@ input, textarea, select { font: inherit; color: inherit; }
   color: var(--gold);
 }
 .wordmark span {
-  font-size: clamp(24px, 7.4vw, 34px);
+  font-size: clamp(20px, 6.4vw, 30px);
   font-weight: 700;
-  letter-spacing: .10em;
+  letter-spacing: .08em;
   line-height: 1;
 }
 .wm-moon {

@@ -362,7 +362,7 @@ $('#tpl-import').addEventListener('click', () => {
       toast('Import failed: ' + err.message);
     }
   });
-  modal({ title: 'Import templates', body: h('div', {}, input, h('p', { class: 'hint' }, 'Choose a Glyphs template JSON file.')), confirmText: null, cancelText: 'Done' });
+  modal({ title: 'Import templates', body: h('div', {}, input, h('p', { class: 'hint' }, 'Choose a Wonderful App template JSON file.')), confirmText: null, cancelText: 'Done' });
 });
 
 /* ═══ Settings ══════════════════════════════════════════════ */
@@ -460,7 +460,7 @@ function buildSettings() {
   const recordRow = h('div', { class: 'set-row tappable', onclick: () => openCapture(null) },
     h('div', { class: 'grow' },
       h('div', { class: 'name', style: 'color:var(--gold)' }, 'Record my handwriting'),
-      h('div', { class: 'val' }, 'Teach Glyphs your own glyphs')),
+      h('div', { class: 'val' }, 'Teach the app your own glyphs')),
     h('svg', { class: 'chev', viewBox: '0 0 24 24' }, h('path', { d: 'M9 5l7 7-7 7' }))
   );
 
@@ -588,9 +588,9 @@ function buildSettings() {
   const helpGroup = h('div', { class: 'set-group' },
     h('div', { class: 'set-group-label' }, 'Help'),
     h('div', { class: 'set-card' },
-      navRow('Printing on iPhone / iPad', 'Use Bluefy for Bluetooth', openIosPrintingGuide),
+      navRow('Printing on iPhone / iPad', 'Bluetooth setup', openIosPrintingGuide),
       navRow('Feature guide', 'How every mode works', openGuide),
-      navRow('About Glyphs', 'V1.6.0 · Web replica', openAbout)
+      navRow('About Wonderful App', 'V1.6.0 · Native iOS + web', openAbout)
     )
   );
 
@@ -621,7 +621,7 @@ function editApiEndpoint() {
   const input = h('input', {
     type: 'url',
     value: state.settings.apiEndpoint || '',
-    placeholder: 'https://example.com/glyphs-api'
+    placeholder: 'https://example.com/api'
   });
   modal({
     title: 'API endpoint',
@@ -646,12 +646,11 @@ function editApiEndpoint() {
 
 function openAbout() {
   modal({
-    title: 'Glyphs',
+    title: 'Wonderful App',
     body: h('div', {},
-      h('p', {}, 'The companion app for Glyphs prediction printing systems. ' +
-        'Create and print physical predictions with complete control over your performance.'),
+      h('p', {}, 'Create and print physical predictions with complete control over your performance.'),
       h('p', { class: 'hint' }, 'Wonderful App · V1.6.0'),
-      h('p', { class: 'hint' }, 'An independent web implementation for creative purposes.'))
+      h('p', { class: 'hint' }, 'An independent app for creative purposes.'))
   });
 }
 
@@ -661,9 +660,10 @@ function openIosPrintingGuide() {
     title: 'Printing on iPhone / iPad',
     body: h('div', {},
       h('p', {},
-        'Safari on iOS does not expose Web Bluetooth, so it cannot talk to the ' +
-        'Glyphs printer directly. Use the free Bluefy browser, which does support ' +
-        'Web Bluetooth on iPhone and iPad.'),
+        'The native iOS app uses CoreBluetooth directly, so it can scan and print ' +
+        'without a browser. In a plain browser, Safari does not expose Web Bluetooth; ' +
+        'use the free Bluefy browser, which does support it on iPhone and iPad.'),
+      h('p', {}, 'In the native app, tap the printer icon and scan. For the web build in Bluefy:'),
       step(1, 'Install Bluefy from the App Store.'),
       step(2, 'Tap “Copy page link” below.'),
       step(3, 'Open Bluefy and paste the link into its address bar.'),
@@ -675,8 +675,8 @@ function openIosPrintingGuide() {
         h('button', { class: 'tool', onclick: () => window.open(BLUEFY_APP_URL, '_blank', 'noopener') }, 'Get Bluefy')
       ),
       h('p', { class: 'hint' },
-        'If you need printing inside Safari itself, that requires a native iOS ' +
-        'build or a local Bluetooth bridge; the browser does not provide the API.')
+        'The buttons below apply to the web build. The native iOS app needs no browser ' +
+        'and does not use these steps.')
     ),
     confirmText: null,
     cancelText: 'Close'
@@ -748,17 +748,18 @@ function openGuide() {
         'exported as .hand.json and imported again.'),
       section('Printing',
         'Pick the print width in dots (384/576/640), ESC/POS for receipt printers or TSPL for ' +
-        'labels, print darkness (Light/Medium/Dark), and auto-shutdown. BLE printers use Web ' +
-        'Bluetooth; on iPhone/iPad Safari does not expose it, so open this page in the free ' +
-        'Bluefy browser to print (Settings → Printing on iPhone / iPad). Classic SPP printers ' +
-        'need a USB/serial bridge. The 1-bit output is produced with gamma-corrected ' +
-        'Floyd–Steinberg dithering so thin handwriting survives on thermal paper.'),
+        'labels, print darkness (Light/Medium/Dark), and auto-shutdown. BLE printers use the ' +
+        'native CoreBluetooth stack in the iOS app, or Web Bluetooth in a browser. Safari on ' +
+        'iPhone/iPad does not expose Web Bluetooth, so use the native app (or the free Bluefy ' +
+        'browser) there. Classic SPP printers need a USB/serial bridge. The 1-bit output is ' +
+        'produced with gamma-corrected Floyd–Steinberg dithering so thin handwriting survives ' +
+        'on thermal paper.'),
       section('Browser limitations',
-        'Multi-printer fan-out, playlist auto-advance, the native multi-box template designer and ' +
-        'the native passcode lock are not fully replicated in this web build. Voice needs the Web ' +
-        'Speech API; Eyes needs TextDetector. Both are unavailable on iOS Safari, where Keyboard, ' +
-        'Notes or Swami are the reliable alternatives. For BLE printing on iOS, open this page in ' +
-        'Bluefy (Settings → Printing on iPhone / iPad).')
+        'Multi-printer fan-out, playlist auto-advance and the native multi-box template designer ' +
+        'are not implemented. In the native iOS app, Voice uses on-device speech recognition and ' +
+        'Eyes uses the camera. A plain browser needs the Web Speech API and a browser text ' +
+        'detector, which Safari does not provide, so Keyboard, Notes or Swami are the reliable ' +
+        'alternatives there.')
     ),
     confirmText: null,
     cancelText: 'Close'
@@ -899,7 +900,7 @@ function importFlow() {
   });
   modal({
     title: 'Import handwriting',
-    body: h('div', {}, input, h('p', { class: 'hint' }, 'Choose a .hand.json file exported from Glyphs.')),
+    body: h('div', {}, input, h('p', { class: 'hint' }, 'Choose a .hand.json file exported from this app.')),
     confirmText: null, cancelText: 'Done'
   });
 }
@@ -1151,7 +1152,7 @@ function shutLabel(min) {
 }
 
 function pickAutoShut() {
-  const options = [0, 5, 10, 20, 30, 60];   // reference SHUT_OPTIONS
+  const options = [0, 5, 10, 20, 30, 60];
   choose('Auto power off',
     options.map(m => shutLabel(m)),
     shutLabel(state.settings.autoShutMin),
@@ -1252,7 +1253,7 @@ $('#btn-lock').addEventListener('click', () => {
     title: 'Lock',
     body: h('div', {},
       h('p', {}, 'Hide the app behind a passcode so the screen cannot be seen during a routine.'),
-      h('p', { class: 'hint' }, 'Locking is available in the native Glyphs app. ' +
+      h('p', { class: 'hint' }, 'Locking is available in the native iOS app. ' +
         'In this web build the screen is obscured until you tap to reveal.')),
     confirmText: 'Hide', cancelText: 'Cancel',
     onConfirm: () => { document.documentElement.style.filter = 'blur(28px)'; setTimeout(() => document.documentElement.style.filter = '', 1500); }
@@ -1270,8 +1271,7 @@ function boot() {
   printer.density = state.settings.density ?? 2;
   printer.autoShutMinutes = state.settings.autoShutMin;
 
-  // One listener for the whole app (the reference keeps a single
-  // Printer.Listener on the Home activity).
+  // One listener for the whole app, so printer state is refreshed once.
   printer.on((ev, payload) => {
     if (ev === 'state') {
       refreshPrinterStatus();
