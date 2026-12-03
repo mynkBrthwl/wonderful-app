@@ -22,7 +22,8 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          # Capacitor 8's CLI refuses to run on anything older than Node 22.
+          node-version: '22'
           cache: 'npm'
 
       - name: Install dependencies

@@ -19,6 +19,9 @@
   ],
   "author": "",
   "license": "MIT",
+  "engines": {
+    "node": ">=22.0.0"
+  },
   "dependencies": {
     "@capacitor-community/bluetooth-le": "^8.4.0",
     "@capacitor-community/speech-recognition": "^8.0.0",

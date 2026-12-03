@@ -3,6 +3,13 @@
 The native iOS app is built automatically by GitHub Actions on a macOS runner.
 No Mac is needed locally.
 
+## Requirements
+
+- **Node.js 22 or newer.** Capacitor 8's CLI checks `process.version` against
+  its own `engines` field before it runs anything and exits with
+  *"The Capacitor CLI requires NodeJS >=22.0.0"* on older versions. The CI
+  workflow pins Node 22 for the same reason.
+
 ## How it works
 
 ```
@@ -23,6 +30,7 @@ src/  ──copy:www──>  www/  ──cap sync──>  ios/  ──xcodebuild
 | Step | Purpose |
 | --- | --- |
 | Select Xcode | Pin the toolchain to Xcode 16.4 |
+| Setup Node.js | Node 22 (the minimum Capacitor 8 accepts) |
 | Install dependencies | `npm ci` (plugins included) |
 | Copy web assets | `npm run copy:www` populates `www/` |
 | Apply permissions | `scripts/apply_permissions.py` patches `Info.plist` |
