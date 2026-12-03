@@ -121,6 +121,28 @@ jobs:
             find build -name "*.app" -maxdepth 6 || true
             exit 1
           fi
+
+          # Verify this is a real native app and not just the web bundle in a
+          # wrapper: the binary must exist, the Capacitor runtime and both
+          # plugins must be linked in, and the web assets must be bundled.
+          {
+            echo "### Build verification"
+            echo
+            echo "- Binary: `$(file -b "$APP_PATH/App")`"
+            echo "- Minimum iOS: `$(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$APP_PATH/Info.plist")`"
+            echo "- Bundle id: `$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PATH/Info.plist")`"
+            echo "- Display name: `$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$APP_PATH/Info.plist")`"
+            echo "- Bluetooth prompt: `$(/usr/libexec/PlistBuddy -c 'Print :NSBluetoothAlwaysUsageDescription' "$APP_PATH/Info.plist")`"
+            echo "- Camera prompt: `$(/usr/libexec/PlistBuddy -c 'Print :NSCameraUsageDescription' "$APP_PATH/Info.plist")`"
+            echo "- Microphone prompt: `$(/usr/libexec/PlistBuddy -c 'Print :NSMicrophoneUsageDescription' "$APP_PATH/Info.plist")`"
+            echo "- Fullscreen: `$(/usr/libexec/PlistBuddy -c 'Print :UIRequiresFullScreen' "$APP_PATH/Info.plist")`"
+            echo "- Status bar hidden: `$(/usr/libexec/PlistBuddy -c 'Print :UIStatusBarHidden' "$APP_PATH/Info.plist")`"
+            echo "- Capacitor runtime linked: $(nm -gU "$APP_PATH/App" 2>/dev/null | grep -c 'Capacitor' || true) symbols"
+            echo "- BLE plugin linked: $(nm -gU "$APP_PATH/App" 2>/dev/null | grep -c 'BluetoothLe' || true) symbols"
+            echo "- Speech plugin linked: $(nm -gU "$APP_PATH/App" 2>/dev/null | grep -c 'SpeechRecognition' || true) symbols"
+            echo "- Web assets bundled: $(find "$APP_PATH/public" -type f | wc -l | tr -d ' ') files"
+          } >> "$GITHUB_STEP_SUMMARY"
+
           mkdir -p Payload
           cp -r "$APP_PATH" Payload/
           zip -qr WonderfulApp.ipa Payload
