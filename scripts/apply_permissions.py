@@ -36,6 +36,14 @@ STRINGS = {
 BOOLEANS = {
     "UIRequiresFullScreen": True,
     "UIStatusBarHidden": True,
+    # The status bar must stay hidden app-wide.  When this is true the
+    # view controller's own preference wins and the bar reappears over the
+    # black swipe screen, so it is forced off explicitly.
+    "UIViewControllerBasedStatusBarAppearance": False,
+}
+
+# Keys whose value is enforced rather than merely added when missing.
+FORCED = {
     "UIViewControllerBasedStatusBarAppearance": False,
 }
 
@@ -58,6 +66,7 @@ def main() -> int:
         return 1
 
     added = []
+    changed = []
     for key, value in STRINGS.items():
         if key not in plist:
             plist[key] = value
@@ -68,12 +77,19 @@ def main() -> int:
             plist[key] = value
             added.append(key)
 
+    for key, value in FORCED.items():
+        if key in plist and plist[key] != value:
+            plist[key] = value
+            changed.append(key)
+
     with open(path, "wb") as handle:
         plistlib.dump(plist, handle)
 
     if added:
         print("Added keys: " + ", ".join(added))
-    else:
+    if changed:
+        print("Updated keys: " + ", ".join(changed))
+    if not added and not changed:
         print("All permission keys already present.")
 
     # Verify the result is still readable.

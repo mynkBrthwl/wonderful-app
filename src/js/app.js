@@ -4,7 +4,7 @@
    plus the shared print-preview pipeline.
    ═══════════════════════════════════════════════════════════ */
 
-import { MODES, buildMode, setModeContext, toggle, h, icon } from './modes.js';
+import { MODES, buildMode, setModeContext, toggle, h, icon, SWIPE_TOGGLE_MODES } from './modes.js';
 import {
   loadTemplates, saveTemplates, upsertTemplate, removeTemplate,
   newTemplateId, renderTemplate, PAPER, GLYPH_TYPES, DEFAULT_FONTS
@@ -26,6 +26,27 @@ if (window.Capacitor) {
 }
 
 const $ = (sel) => document.querySelector(sel);
+
+/**
+ * Attributes that make an iOS text field silent.
+ *
+ * iOS shows a predictive / autocorrect bar for fields that do not opt out.
+ * While that bar is active the system keyboard plays a soft tick on every
+ * keystroke, which is very audible in a dark room.  Turning off
+ * spellcheck, autocorrect, autocapitalize and autocomplete removes the
+ * predictive bar entirely.
+ */
+const QUIET_FIELD = {
+  autocomplete: 'off',
+  autocorrect: 'off',
+  autocapitalize: 'off',
+  spellcheck: 'false'
+};
+
+/** Builds a text field that does not trigger the iOS keyboard sounds. */
+function quietField(tag, attrs = {}) {
+  return h(tag, { ...QUIET_FIELD, ...attrs });
+}
 
 /* ── Settings persistence ────────────────────────────────── */
 
@@ -262,14 +283,14 @@ function showPreview(t) {
 }
 
 function editTemplate(t) {
-  const name = h('input', { type: 'text', value: t.name, placeholder: 'Template name' });
+  const name = quietField('input', { type: 'text', value: t.name, placeholder: 'Template name' });
   const glyph = h('select', {});
   for (const g of GLYPH_TYPES) glyph.append(h('option', { value: g, selected: g === t.glyph }, g));
   const paper = h('select', {});
   for (const [k, v] of Object.entries(PAPER)) paper.append(h('option', { value: k, selected: k === t.paper }, `${v.label} (${v.w}×${v.h})`));
-  const fields = h('textarea', { rows: '4', placeholder: 'One field per line' });
+  const fields = quietField('textarea', { rows: '4', placeholder: 'One field per line' });
   fields.value = (t.fields || []).join('\n');
-  const rank = h('input', { type: 'number', min: '1', step: '1', value: t.playlistRank ?? '', placeholder: 'Not set' });
+  const rank = quietField('input', { type: 'number', min: '1', step: '1', value: t.playlistRank ?? '', placeholder: 'Not set' });
 
   const body = h('div', {},
     name,
@@ -305,16 +326,16 @@ function editTemplate(t) {
 }
 
 function cloneForNew(t) {
-  return h('div', {}, h('input', { type: 'text', placeholder: 'Template name', value: `${t.name} copy` }));
+  return h('div', {}, quietField('input', { type: 'text', placeholder: 'Template name', value: `${t.name} copy` }));
 }
 
 $('#tpl-add').addEventListener('click', () => {
-  const name = h('input', { type: 'text', placeholder: 'Template name' });
+  const name = quietField('input', { type: 'text', placeholder: 'Template name' });
   const glyph = h('select', {});
   for (const g of GLYPH_TYPES) glyph.append(h('option', { value: g }, g));
   const paper = h('select', {});
   for (const [k, v] of Object.entries(PAPER)) paper.append(h('option', { value: k, selected: k === 'receipt' }, `${v.label} (${v.w}×${v.h})`));
-  const fields = h('textarea', { rows: '3', placeholder: 'One field per line' });
+  const fields = quietField('textarea', { rows: '3', placeholder: 'One field per line' });
   fields.value = 'Prediction';
 
   modal({
@@ -406,7 +427,7 @@ function buildSettings() {
     h('svg', { class: 'chev', viewBox: '0 0 24 24' }, h('path', { d: 'M9 5l7 7-7 7' }))
   );
 
-  const modeRows = ['notes', 'eyes', 'keyboard', 'swipe', 'swami', 'voice', 'api', 'magic', 'clock']
+  const modeRows = ['notes', 'eyes', 'keyboard', 'swami', 'voice', 'api', 'magic', 'clock']
     .map(id => {
       const m = MODES.find(x => x.id === id);
       const on = s[`mode_${id}`] !== false;
@@ -435,6 +456,19 @@ function buildSettings() {
       }
     )
   );
+
+  // The black screen is an input method, not a mode: it can be switched
+  // on inside the modes where writing a prediction by hand makes sense.
+  const swipeModeRows = SWIPE_TOGGLE_MODES.map(id => {
+    const m = MODES.find(x => x.id === id);
+    const key = `swipeToggle_${id}`;
+    const on = s[key] !== false;
+    return navRow(`${m.label} Mode`, on ? 'Black screen on' : 'Black screen off', () => {
+      s[key] = !on;
+      persistSettings();
+      buildSettings();
+    });
+  });
 
   /* ── Handwriting ───────────────────────────────────────── */
   const activeHand = getHand(s.handId || getActiveHandId());
@@ -598,11 +632,12 @@ function buildSettings() {
     group('Printer', [printerRow, widthRow, protocolRow, densityRow, shutdownRow]),
     group('Appearance', [fontRow, labelsRow]),
     group('Modes', modeRows),
-    group('Swipe mode', [swipeDelayRow]),
+    group('Black screen input', [swipeDelayRow, ...swipeModeRows]),
     h('p', { class: 'hint', style: 'padding:8px 16px 0' },
-      'Swipe Mode shows a black screen. Draw capital letters and digits with one or more strokes; ' +
-      '3-finger tap exits, 2-finger tap removes the last character, swipe right for a space and ' +
-      'swipe left to delete.'),
+      'The black screen turns the display off, like a phone that is switched off. Draw capital ' +
+      'letters and digits with one or more strokes; 3-finger tap exits, 2-finger tap removes the ' +
+      'last character, swipe right for a space and swipe left to delete. Turn it on inside the ' +
+      'modes you want it in — the modes above each have their own switch.'),
     group('API', [apiRow, apiPollRow]),
     handGroup,
     peak,
@@ -618,7 +653,7 @@ function openSettings() {
 }
 
 function editApiEndpoint() {
-  const input = h('input', {
+  const input = quietField('input', {
     type: 'url',
     value: state.settings.apiEndpoint || '',
     placeholder: 'https://example.com/api'
@@ -716,17 +751,26 @@ function openGuide() {
         'Image Print: choose an image file and print it directly. ' +
         'Observing: print a photo from your library, or reveal a typed prediction with the ' +
         'auto-trigger. Notes: one template field per line. Draw: sketch on the pad. ' +
-        'Swipe: draw capital letters and digits on a black screen; characters are recognised and ' +
-        'printed automatically after a 5–10 second pause. Three-finger tap exits. Keyboard: type ' +
-        'discreetly, including from a Bluetooth keyboard. Swami: digital nail-writer keypad. ' +
-        'API: receive values from an endpoint, deep link or postMessage. ' +
+        'Keyboard: type discreetly, including from a Bluetooth keyboard. Swami: digital ' +
+        'nail-writer keypad. API: receive values from an endpoint, deep link or postMessage. ' +
         'Voice: Web Speech dictation. Eyes: camera OCR where TextDetector exists. ' +
         'Magic Square and Clock are separate features on Home.'),
+      section('Black screen input',
+        'The black screen is an input method, not a mode of its own. Inside Notes, Eyes, ' +
+        'Magic Square and Clock you can switch on “Black screen input” and then tap ' +
+        '“Enter black screen”. The display turns completely black, like a phone that is switched ' +
+        'off, and you write capital letters and digits with your finger. Every character is ' +
+        'recognised and shown only by a buzz; the prediction prints itself after the pause set in ' +
+        'Settings → Black screen input. Three-finger tap leaves the black screen, two-finger tap ' +
+        'removes the last character, swipe right for a space and swipe left to delete. The switch ' +
+        'is remembered per mode, so you can keep the black screen only where you use it.'),
       section('Magic Square and Clock',
         'Magic Square: enter a total of 27 or more. The live preview is a hand-drawn 4×4 square ' +
         'whose rows, columns and diagonals all sum to that number; Shuffle rotates/mirrors it. ' +
         'Clock: enter a time such as 9:30 or 2130 for a hand-sketched analog clock, or tap Use ' +
-        'current time. Both print from the Print button at the top-right.'),
+        'current time. Both print from the Print button at the top-right. Both also accept the ' +
+        'number from the black screen: write the total (Magic Square) or the time (Clock) on the ' +
+        'black screen and the matching reveal is printed once the pause has elapsed.'),
       section('API Mode and endpoints',
         'Set the endpoint in Settings → API endpoint or directly in API Mode. The app sends a ' +
         'GET request to that URL every 5 seconds while API Mode is open (toggle under Settings → ' +
@@ -852,7 +896,7 @@ function openManageHands() {
 }
 
 function renameFlow(hand) {
-  const input = h('input', { type: 'text', value: hand.name });
+  const input = quietField('input', { type: 'text', value: hand.name });
   modal({
     title: 'Rename handwriting',
     body: input,

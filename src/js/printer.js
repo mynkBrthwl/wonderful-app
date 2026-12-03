@@ -365,6 +365,11 @@ export class PrinterService extends Emitter {
     this.deviceName = '';
     this.batteryPercent = -1;
     this.transport = null;             // 'ble' | 'serial'
+    // True only for the vendor ff00 printer families. The 10 FF xx control
+    // commands (auto power-off, density, battery) are proprietary to those
+    // printers; sending them to any other BLE device can be read as a
+    // shutdown and switch the printer off, so they are gated on this flag.
+    this.isVendorPrinter = false;
     this.printWidthDots = DEFAULT_PRINT_WIDTH;
     this.protocol = 'escpos';          // 'escpos' | 'tspl'
     this.labelWidthMm = 58;
@@ -583,8 +588,9 @@ export class PrinterService extends Emitter {
 
       let writeChar = null;
       let vendorWrite = null;
+      let hasVendorService = false;
       const services = [];
-      try { services.push(await server.getPrimaryService(BLE_SERVICE)); } catch (_) {}
+      try { services.push(await server.getPrimaryService(BLE_SERVICE)); hasVendorService = true; } catch (_) {}
       try { services.push(...await server.getPrimaryServices()); } catch (_) {}
 
       // Web Bluetooth exposes characteristics through the async
@@ -665,8 +671,16 @@ export class PrinterService extends Emitter {
 
       this._reconnectAttempts = 0;
       this._writeChar = writeChar;
+      // A printer is treated as a vendor ff00 device only when it advertises
+      // the ff00 service or its name matches a known family. Anything else
+      // (e.g. a generic BLE printer reached through "show all devices") must
+      // not receive the proprietary 10 FF control commands.
+      this.isVendorPrinter = hasVendorService || isBlePrinterName(this.deviceName);
       this._remember(device.id, 'ble');
       this._setState('connected', `Connected to ${this.deviceName}`);
+      if (!this.isVendorPrinter) {
+        this.emit('status', 'Connected (standard ESC/POS) — vendor controls skipped');
+      }
       this._afterConnect();
     } catch (err) {
       // Keep _device so automatic reconnection can retry, but drop the link.
@@ -685,6 +699,10 @@ export class PrinterService extends Emitter {
     // Let the printer finish its own connect housekeeping before commands.
     setTimeout(() => {
       if (!this.connected) return;
+      // The 10 FF xx vendor commands are only understood by the ff00 printer
+      // families. On an unknown BLE printer they can be misinterpreted as a
+      // shutdown (the printer powers off), so send nothing in that case.
+      if (!this.isVendorPrinter) return;
       if (Number.isFinite(this.autoShutMinutes) && this.autoShutMinutes >= 0) {
         this.send(setShutTime(this.autoShutMinutes));
       }
@@ -717,6 +735,9 @@ export class PrinterService extends Emitter {
     this._writer = port.writable.getWriter();
     this.transport = 'serial';
     this.deviceName = 'Serial printer';
+    // A serial/SPP bridge is an explicit printer link; the vendor control
+    // commands are appropriate there (matching the reference SPP path).
+    this.isVendorPrinter = true;
     this._remember('', 'serial');
     this._setState('connected', 'Connected to serial printer');
     this._startSerialRead();
@@ -925,14 +946,15 @@ export class PrinterService extends Emitter {
     return this.send(out);
   }
 
-  queryBattery() { return this.send(batteryQuery()); }
+  queryBattery() { if (!this.isVendorPrinter) return false; return this.send(batteryQuery()); }
   setShutTime(minutes) {
+    if (!this.isVendorPrinter) return false;
     const m = Math.max(0, Math.min(255, Math.round(Number(minutes) || 0)));
     return this.send(setShutTime(m));
   }
-  requestStatus() { return this.send(printerStatus()); }
-  selfTest() { return this.send(selfTest()); }
-  setDensity(d) { this.density = d; return this.send(setDensity(d)); }
+  requestStatus() { if (!this.isVendorPrinter) return false; return this.send(printerStatus()); }
+  selfTest() { if (!this.isVendorPrinter) return false; return this.send(selfTest()); }
+  setDensity(d) { this.density = d; if (!this.isVendorPrinter) return false; return this.send(setDensity(d)); }
 
   async disconnect() {
     this._userDisconnect = true;
@@ -962,6 +984,7 @@ export class PrinterService extends Emitter {
       deviceName: this.deviceName,
       batteryPercent: this.batteryPercent,
       transport: this.transport,
+      isVendorPrinter: this.isVendorPrinter,
       printWidthDots: this.printWidthDots,
       protocol: this.protocol,
       remembered: this.remembered,

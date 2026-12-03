@@ -21,7 +21,7 @@ Direct routes used for screenshots and testing:
 | `/?nosplash=1&screen=templates` | Templates |
 | `/?nosplash=1&screen=settings` | Settings |
 | `/?nosplash=1&screen=printer` | Printer |
-| `/?nosplash=1&screen=mode&mode=notes` | Any mode (`notes`, `api`, `swipe`, …) |
+| `/?nosplash=1&screen=mode&mode=notes` | Any mode (`notes`, `api`, `draw`, …) |
 | `/?nosplash=1&screen=hand` | Handwriting recorder |
 | `/?nosplash=1&screen=picker` | Handwriting picker |
 | `/src/js/selftest.html` | Handwriting/print self-test |
@@ -71,7 +71,6 @@ the web build does not yet implement playlist auto-advance.
 | **Observing** | Print a photo from the library directly, or reveal a typed prediction manually / with a 3-second auto-trigger. | Print images directly from the photo library. | Functional |
 | **Notes** | Multi-line text area; each non-empty line becomes one template field. | Notes-style capture. | Functional |
 | **Draw** | Freehand canvas with Clear / Reset pen / Pencil, printed directly. | Converts sketches to printed predictions. | Functional |
-| **Swipe** | Ink-free black-screen gesture input: draw capital letters/digits, auto-print after a configurable 5–10 s delay. 3-finger tap exits. | Touch/swipe-remote input. | Functional (touch/pointer in web) |
 | **Keyboard** | Discreet text field; works with a paired Bluetooth keyboard. | Same. | Functional |
 | **Swami** | Digital nail-writer keypad with confirm; prints on ✓. | Same. | Functional |
 | **API** | Configurable HTTP endpoint polling + deep link + `postMessage`. | Portal API / background receive from supported apps. | Web-native equivalent |
@@ -124,32 +123,50 @@ top-right. They are always drawn in the active handwriting style, even if
 
 ---
 
-## Swipe Mode — dark gesture input
+## Black screen input — dark gesture input
 
-Swipe Mode is designed to look like a phone that is switched off.
+The black screen is an **input method, not a mode of its own**. It is offered as
+a switch inside the modes where writing a prediction by hand makes sense:
+**Notes, Eyes, Magic Square and Clock**. It is not offered in Image Print,
+Observing, Draw, API, Swami, Keyboard and Voice, because those modes either own
+the whole screen, have their own input device, or receive their value from
+somewhere else. The switch is remembered per mode, so the black screen can be
+kept only where it is used.
 
-* Opening the mode immediately shows a **fully black screen**.
+It is designed to look like a phone that is switched off.
+
+* Turning **Black screen input** on inside a mode adds an **Enter black screen**
+  button. Tapping it shows a **fully black screen** — no status bar, no clock,
+  nothing.
 * Draw each capital letter or digit with one or more strokes. A short pause after
   the last stroke (about 1.2 seconds) recognises the character and appends it to
   the prediction. Multi-stroke letters (A, E, H, T…) work because the recogniser
   compares point clouds, not stroke order.
 * After the last character the app waits **5–10 seconds** (default 7) and then
   prints automatically. The delay is configurable in
-  **Settings → Swipe mode → Swipe auto-print delay**, and in the mode UI.
+  **Settings → Black screen input → Swipe auto-print delay**, and per mode in
+  **Settings → Black screen input**.
 * Any new character restarts the countdown.
-* **3-finger tap** exits the black screen (Escape on desktop). The editable
-  prediction, last printed value and a button to re-enter the black screen are
-  then revealed.
+* **3-finger tap** exits the black screen (Escape on desktop). The mode UI
+  behind it is then revealed, with the editable prediction.
 * **2-finger tap** (or Backspace) removes the last character.
 * A long **swipe right** inserts a space; a long **swipe left** deletes. A single
   short tap inserts a full stop.
+
+In **Magic Square** and **Clock** the black screen reads a *number* and prints
+the matching reveal instead of a plain template: write the magic total (27 or
+more) and the 4×4 magic square is printed, or write the time (`9:30`, or `2130`
+for 21:30) and the analog clock is printed. An invalid number is rejected, the
+input is kept so it can be corrected, and nothing is printed.
 
 The surface is pure black **while drawing as well** — no ink or trace is ever
 painted, so it reads as a switched-off phone even close up. Strokes are still
 captured invisibly and input is confirmed by haptics. Recognition runs entirely
 locally in `src/js/gesture-recognizer.js`; no network or machine-learning model
-is required. Templates cover natural width, slant and hand-tilt variation, and
-pen-lift/endpoint hints separate similar shapes (B/8, D/0, U/0).
+is required. Templates cover natural width, slant and hand-tilt variation, each
+glyph is also stored in a single-stroke form, and pen-lift/endpoint hints
+separate similar shapes (B/8, D/0, U/0) without punishing an extra pen lift —
+people write E as four lines and B in one motion, and both have to work.
 
 If the printer is not connected when the countdown ends, the prediction is kept
 and a toast reports the problem, so nothing is lost.
@@ -322,13 +339,15 @@ build exposes print width, protocol, darkness and auto-shutdown.
 
 | Key | Contents |
 | --- | --- |
-| `wonderfulapp.settings.v1` | Font, handwriting, hand id, print width, protocol, density/darkness, pen/weight/smoothing/slant/neatness, API endpoint, mode visibility, Swipe auto-print delay, secret-reveal switches, etc. |
+| `wonderfulapp.settings.v1` | Font, handwriting, hand id, print width, protocol, density/darkness, pen/weight/smoothing/slant/neatness, API endpoint, mode visibility, black-screen auto-print delay and per-mode black-screen switches, secret-reveal switches, etc. |
 | `wonderfulapp.templates.v1` | Template list, including `enabled` and `playlistRank` |
 | `wonderfulapp.printer.v1` | Last remembered printer |
 | `wonderfulapp.hands.v1` (see `handwriting.js`) | Recorded hands |
 
-Mode visibility toggles (Notes, Eyes, Keyboard, Swipe, Swami, Voice, API) hide the
-tile on Home when off. Templates have their own independent on/off switch.
+Mode visibility toggles (Notes, Eyes, Keyboard, Swami, Voice, API) hide the
+tile on Home when off. Templates have their own independent on/off switch. The
+black-screen input is not a mode, so it has no tile; it has one switch per
+supporting mode (`swipeToggle_<mode>`).
 
 ---
 
@@ -336,7 +355,8 @@ tile on Home when off. Templates have their own independent on/off switch.
 
 | Feature | Status |
 | --- | --- |
-| 10 input modes (Image Print, Observing, Notes, Draw, Swipe, Keyboard, Swami, API, Voice, Eyes) | Tiles and basic flows present; Observing also prints a library photo; Voice native in the iOS app; Eyes browser-limited |
+| 11 input modes (Image Print, Observing, Notes, Draw, Keyboard, Swami, API, Voice, Eyes, Magic Square, Clock) | Tiles and basic flows present; Observing also prints a library photo; Voice native in the iOS app; Eyes browser-limited |
+| Black-screen gesture input | Implemented as a per-mode switch inside Notes, Eyes, Magic Square and Clock; the screen is completely black and recognition runs locally |
 | Templates list, create, duplicate, import, enable/disable, playlist rank | Implemented |
 | Handwriting recorder and stroke rendering | Implemented |
 | Handwritten magic square and analog clock | Implemented as separate Home features with visible total/time inputs, live previews and Print |

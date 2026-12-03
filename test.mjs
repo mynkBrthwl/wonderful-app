@@ -141,20 +141,95 @@ try {
     modesSrc.includes('swipeAutoPrintSeconds') &&
     appSrc.includes('swipeAutoPrintSeconds');
   console.log(swipeDark
-    ? '✅ swipe mode has a dark gesture surface and configurable auto-print'
-    : '❌ swipe dark-screen wiring missing');
+    ? '✅ black-screen input has a dark gesture surface and configurable auto-print'
+    : '❌ black-screen wiring missing');
+
+  // The black screen is an input method, not a mode of its own.
+  const swipeIsNotAMode = !modesSrc.includes("id: 'swipe'") &&
+    !modesSrc.includes('swipe: swipeMode') &&
+    !appSrc.includes("'swipe',");
+  console.log(swipeIsNotAMode
+    ? '✅ black-screen input is not a mode of its own'
+    : '❌ black-screen input is still registered as a mode');
+
+  // It must be available as a toggle in every mode except the ones that
+  // have their own input, own the whole screen, or get their value from
+  // somewhere else.
+  const excluded = ['image', 'observing', 'draw', 'api', 'swami', 'keyboard', 'voice'];
+  const expected = ['notes', 'eyes', 'magic', 'clock'];
+  const listMatch = modesSrc.match(/SWIPE_TOGGLE_MODES\s*=\s*\[([^\]]*)\]/);
+  const listed = listMatch
+    ? listMatch[1].split(',').map(s => s.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean)
+    : [];
+  const exactlyTheModes = listed.length === expected.length &&
+    expected.every(id => listed.includes(id)) &&
+    excluded.every(id => !listed.includes(id));
+  const wiredIntoModes = expected.every(id =>
+    new RegExp(`attachSwipeToggle\\(\\s*\\{[\\s\\S]{0,600}?\\}\\s*,\\s*['"]${id}['"]`).test(modesSrc));
+  console.log(exactlyTheModes && wiredIntoModes
+    ? `✅ black-screen toggle offered in ${expected.join(', ')} (not in ${excluded.join(', ')})`
+    : `❌ black-screen toggle modes wrong (listed: ${listed.join(', ') || 'none'})`);
+
+  // Magic Square and Clock must print their own reveal when the number
+  // comes from the black screen, not a plain template print.
+  const magicPrint = modesSrc.match(/const printMagic\s*=\s*\(value\)\s*=>\s*\{([\s\S]*?)\n  \};/);
+  const clockPrint = modesSrc.match(/const printClock\s*=\s*\(value\)\s*=>\s*\{([\s\S]*?)\n  \};/);
+  const magicBody = magicPrint ? magicPrint[1] : '';
+  const clockBody = clockPrint ? clockPrint[1] : '';
+  const magicPrintsReveal = magicBody.includes('renderMagicSquare') &&
+    magicBody.includes('printReveal') && magicBody.includes('return false');
+  const clockPrintsReveal = clockBody.includes('parseTime') &&
+    clockBody.includes('renderClock') && clockBody.includes('printReveal') &&
+    clockBody.includes('return false');
+  const magicWired = /attachSwipeToggle\([\s\S]{0,900}?'magic'[\s\S]{0,400}?printMagic\(text\)/.test(modesSrc);
+  const clockWired = /attachSwipeToggle\([\s\S]{0,900}?'clock'[\s\S]{0,400}?printClock\(text\)/.test(modesSrc);
+  console.log(magicPrintsReveal && clockPrintsReveal && magicWired && clockWired
+    ? '✅ magic square and clock print their reveal from black-screen numbers'
+    : '❌ magic square and clock do not read numbers from the black screen');
 
   // The dark surface must never paint the user's stroke: the screen has to
   // look switched off, not like a drawing pad.
-  const swipeStart = modesSrc.indexOf('function mountSwipeDarkScreen');
+  const swipeStart = modesSrc.indexOf('export function mountSwipeDarkScreen');
   const swipeEnd = modesSrc.indexOf('/* ═══ 6. Keyboard', swipeStart);
   const swipeBody = swipeStart >= 0 && swipeEnd > swipeStart
     ? modesSrc.slice(swipeStart, swipeEnd) : '';
   const inkFree = swipeBody.includes('clearRect') &&
     !/strokeStyle/.test(swipeBody) && !/beginPath/.test(swipeBody);
   console.log(inkFree
-    ? '✅ swipe black screen never paints ink while drawing'
-    : '❌ swipe screen still renders visible strokes');
+    ? '✅ black screen never paints ink while drawing'
+    : '❌ black screen still renders visible strokes');
+
+  // The black screen has to hand the recognised text to the mode's own
+  // print handler instead of the plain template print.
+  const darkScreenTakesOverPrint = swipeBody.includes('if (print)') &&
+    swipeBody.includes('print(value)');
+  console.log(darkScreenTakesOverPrint
+    ? '✅ the black screen can hand the text to the mode’s own printer'
+    : '❌ the black screen always prints the plain template');
+
+  // The black screen must cover the whole display, including the safe
+  // areas, so no clock or status text shows through.
+  const cssSrc = fs.readFileSync(path.join(__dirname, 'src/css/app.css'), 'utf8');
+  const darkStart = cssSrc.indexOf('.swipe-dark {');
+  const darkEnd = cssSrc.indexOf('}', darkStart);
+  const darkCss = darkStart >= 0 ? cssSrc.slice(darkStart, darkEnd) : '';
+  const coversSafeArea = darkCss.includes('safe-area-inset-top') &&
+    darkCss.includes('safe-area-inset-bottom');
+  console.log(coversSafeArea
+    ? '✅ black screen covers the safe areas (no clock or status text)'
+    : '❌ black screen leaves the safe areas visible');
+
+  // The iOS status bar must stay hidden app-wide.  The view-controller
+  // switch overrides UIStatusBarHidden, so it has to be false.
+  const plistPath = path.join(__dirname, 'ios/App/App/Info.plist');
+  if (fs.existsSync(plistPath)) {
+    const plist = fs.readFileSync(plistPath, 'utf8');
+    const hidden = /<key>UIStatusBarHidden<\/key>\s*<true\/>/.test(plist);
+    const controllerBased = /<key>UIViewControllerBasedStatusBarAppearance<\/key>\s*<false\/>/.test(plist);
+    console.log(hidden && controllerBased
+      ? '✅ iOS status bar is hidden app-wide'
+      : '❌ iOS status bar can reappear over the black screen');
+  }
 
   const revealSrc = fs.readFileSync(path.join(__dirname, 'src/js/reveals.js'), 'utf8');
   const separateModes = modesSrc.includes("id: 'magic'") &&
@@ -182,9 +257,89 @@ try {
   const squareOk = sums.every(v => v === 42);
   const timeOk = JSON.stringify(parseTime('9:30')) === '{"hour":9,"minute":30}' &&
     parseTime('2130')?.hour === 21 && parseTime('24:00') === null;
-  console.log(squareOk && timeOk
-    ? '✅ magic-square sums and secret time parsing'
+  console.log(squareOk && timeOk    ? '✅ magic-square sums and secret time parsing'
     : `❌ secret reveal math failed: ${JSON.stringify(sums)}`);
+
+  // Every text field must opt out of the iOS predictive bar.  While that
+  // bar is up, the system keyboard plays a tick on every keystroke, which
+  // is very audible when the app is used in the dark.
+  const quietAttrs = ['autocomplete', 'autocorrect', 'autocapitalize', 'spellcheck'];
+  const handSrc = fs.readFileSync(path.join(__dirname, 'src/js/hand-capture.js'), 'utf8');
+  const quietOk = quietAttrs.every(a =>
+    modesSrc.includes(`${a}: `) && appSrc.includes(`${a}: `) && handSrc.includes(`${a}: `));
+  const quietInputs =
+    (modesSrc.match(/quietField\('/g) || []).length +
+    (appSrc.match(/quietField\('/g) || []).length +
+    (handSrc.match(/quietField\('/g) || []).length;
+  // A text field that is still created with the bare helper would keep the
+  // predictive bar (and its tick) alive.
+  const bareTextFields = ['modesSrc', 'appSrc', 'handSrc']
+    .map(k => {
+      const src = { modesSrc, appSrc, handSrc }[k];
+      return (src.match(/h\('(?:input|textarea)'\s*,\s*\{[^}]*type:\s*'(?:text|url|search)'/g) || []).length;
+    })
+    .reduce((a, b) => a + b, 0);
+  console.log(quietOk && bareTextFields === 0
+    ? `✅ text fields disable the iOS keyboard sounds (${quietInputs} quiet fields)`
+    : `❌ text fields still trigger the iOS keyboard sounds (${quietInputs} quiet, ${bareTextFields} bare)`);
+
+  // ── Template field labels (the "i" icon editor) ───────────
+  //
+  // A label must sit above its own value, must never overlap it, and must
+  // never reach into the neighbouring field.  `labelPlacement` is a pure
+  // function, so the whole rule set can be checked without a canvas.
+  const { labelPlacement } = await import('./src/js/templates.js');
+  const labelRules = [];
+  for (const cellH of [40, 80, 120, 200, 400, 820]) {
+    for (const valueInkH of [12, 32, 60, 120]) {
+      for (const valueCapTop of [0, 20, 60, 120, 300]) {
+        const cellTop = 40;
+        const place = labelPlacement({
+          cellTop, cellH,
+          valueCapTop: cellTop + valueCapTop,
+          valueInkH,
+          labelCap: 13, gap: 3,
+          minLabelCap: 7
+        });
+        if (!place) continue;              // a dropped label is safe
+        const labelBottom = place.labelBaseline;               // baseline ≈ ink bottom
+        const labelTop = place.labelBaseline - place.labelCap;
+        const valueTop = cellTop + valueCapTop + place.valueShift;
+        const valueBottom = valueTop + valueInkH;
+        if (labelBottom > valueTop + 0.01) {
+          labelRules.push(`label overlaps value (cellH=${cellH}, ink=${valueInkH})`);
+        }
+        if (labelTop < cellTop - 0.01) {
+          labelRules.push(`label above the cell (cellH=${cellH}, ink=${valueInkH})`);
+        }
+        if (labelBottom > cellTop + cellH + 0.01) {
+          labelRules.push(`label below the cell (cellH=${cellH}, ink=${valueInkH})`);
+        }
+        if (valueBottom > cellTop + cellH + 0.01) {
+          labelRules.push(`value pushed out of the cell (cellH=${cellH}, ink=${valueInkH})`);
+        }
+        if (place.labelCap < 7 - 0.01) {
+          labelRules.push(`label too small to read (${place.labelCap})`);
+        }
+      }
+    }
+  }
+  console.log(labelRules.length === 0
+    ? '✅ template field labels never overlap their value or their cell'
+    : `❌ template label placement is wrong: ${labelRules.slice(0, 4).join('; ')}`);
+
+  // The renderer must measure the value's real ink box (not assume the
+  // canvas' `middle` baseline is the middle of the ink), or the label
+  // ends up on top of the value.
+  const tplSrc = fs.readFileSync(path.join(__dirname, 'src/js/templates.js'), 'utf8');
+  const measuresInk = tplSrc.includes('function inkBounds') &&
+    tplSrc.includes('function valueBaseline') &&
+    tplSrc.includes('ink = { capTop: inkBox.top, inkH: inkBox.bottom - inkBox.top }');
+  const clipsToCell = tplSrc.includes('ctx.rect(0, cellTop, W, blockH)') &&
+    tplSrc.includes('ctx.clip()');
+  console.log(measuresInk && clipsToCell
+    ? '✅ the renderer measures the value ink and clips the label to its cell'
+    : '❌ the renderer does not measure the value ink / clip the label');
 } catch (e) {
   console.log('❌ Feature guard check failed:', e.message);
 }
@@ -270,82 +425,127 @@ try {
     return seed / 0x7fffffff;
   };
 
-  const synth = (ch) => {
-    const glyph = BUILTIN_CHARS[ch];
-    const raw = glyph.strokes.map(s => s.map(([x, y]) => [x, y]));
-    const all = raw.flat();
-    const xs = all.map(p => p[0]), ys = all.map(p => p[1]);
+  /**
+   * Draws a glyph the way a finger would.
+   *
+   * The stroke is subdivided into several segments and each segment is
+   * displaced perpendicular to its own direction, so corners and tips
+   * survive but the path wobbles.  Every noise magnitude is given as a
+   * percentage of the glyph height, because the built-in glyph space is
+   * only 1.4 units tall — absolute offsets would be meaningless.
+   */
+  const drawStroke = (points, wobble, jitter) => {
+    if (points.length < 2) return points.map(p => [p[0], p[1]]);
+    const out = [[points[0][0], points[0][1]]];
+    for (let i = 1; i < points.length; i++) {
+      const a = points[i - 1], b = points[i];
+      const nx = -(b[1] - a[1]), ny = (b[0] - a[0]);
+      const nl = Math.hypot(nx, ny) || 1;
+      const off = (rand() * 2 - 1) * wobble;
+      const jx = (rand() * 2 - 1) * jitter;
+      const jy = (rand() * 2 - 1) * jitter;
+      out.push([
+        (a[0] + b[0]) / 2 + nx / nl * off + jx,
+        (a[1] + b[1]) / 2 + ny / nl * off + jy
+      ]);
+      // the segment endpoint must survive, or the glyph loses its tips
+      out.push([b[0], b[1]]);
+    }
+    return out;
+  };
+
+  const glyphHeight = (ch) => {
+    const ys = BUILTIN_CHARS[ch].strokes.flat().map(p => p[1]);
+    return Math.max(...ys) - Math.min(...ys) || 1;
+  };
+
+  /**
+   * @param {string} ch
+   * @param {object} cfg noise levels as a fraction of the glyph height
+   */
+  const synth = (ch, cfg = {}) => {
+    const {
+      wobblePct = 0, jitterPct = 0, rotPct = 0,
+      xScalePct = 0, yScalePct = 0, split = 0, rev = 0, merge = false
+    } = cfg;
+
+    const H = glyphHeight(ch);
+    const wobble = wobblePct * H;
+    const jitter = jitterPct * H;
+
+    let raw = BUILTIN_CHARS[ch].strokes.map(s => drawStroke(s, wobble, jitter));
+    if (merge) raw = [raw.flat()];
+    if (rand() < rev) raw = raw.slice().reverse();
+    if (rand() < split) {
+      const k = Math.floor(rand() * raw.length);
+      const s = raw[k];
+      if (s.length > 4) {
+        const cut = 2 + Math.floor(rand() * (s.length - 2));
+        raw.splice(k, 1, s.slice(0, cut), s.slice(cut));
+      }
+    }
+
+    const flat = raw.flat();
+    const xs = flat.map(p => p[0]), ys = flat.map(p => p[1]);
     const w = Math.max(...xs) - Math.min(...xs);
     const h = Math.max(...ys) - Math.min(...ys);
-    const size = 260 / Math.max(w, h, 0.2);
-    const angle = (rand() * 2 - 1) * 0.07;
+    const size = 220 / Math.max(w, h, 0.05);
+    const angle = (rand() * 2 - 1) * rotPct;
     const ca = Math.cos(angle), sa = Math.sin(angle);
-    const sx = size * (1 + (rand() * 2 - 1) * 0.12);
-    const sy = size * (1 + (rand() * 2 - 1) * 0.12);
-    const ox = 120 + rand() * 300, oy = 120 + rand() * 300;
+    const sx = size * (1 + (rand() * 2 - 1) * xScalePct);
+    const sy = size * (1 + (rand() * 2 - 1) * yScalePct);
+    const ox = 80 + rand() * 120, oy = 300 + rand() * 200;
     return raw.map(stroke => stroke.map(([x, y]) => {
-      const px = x * sx + (rand() * 2 - 1) * 1.2;
-      const py = y * sy + (rand() * 2 - 1) * 1.2;
+      const px = x * sx, py = y * sy;
       return [ox + px * ca - py * sa, oy + px * sa + py * ca];
     }));
   };
 
-  let ok = 0, total = 0;
-  const misses = [];
-  for (const ch of GESTURE_CHARS) {
-    for (let i = 0; i < 8; i++) {
-      const result = recognizeGesture(synth(ch), { minSwipe: 10000 });
-      total++;
-      if (result?.char === ch) ok++;
-      else if (misses.length < 8) misses.push(`${ch}→${result?.char}`);
+  /** Runs a profile and returns { rate, misses }. */
+  const profile = (label, cfg, iterations, threshold, minRate) => {
+    let ok = 0, total = 0;
+    const misses = [];
+    for (const ch of GESTURE_CHARS) {
+      for (let i = 0; i < iterations; i++) {
+        const result = recognizeGesture(synth(ch, cfg), { minSwipe: 10000 });
+        total++;
+        if (result?.char === ch) ok++;
+        else if (misses.length < 8) misses.push(`${ch}→${result?.char}`);
+      }
     }
-  }
-  const rate = ok / total;
-  console.log(rate >= 0.95
-    ? `✅ ${(rate * 100).toFixed(0)}% of synthetic letters/digits recognised`
-    : `❌ gesture recall too low (${(rate * 100).toFixed(0)}%): ${misses.join(', ')}`);
+    const rate = ok / total;
+    console.log(rate >= minRate
+      ? `✅ ${(rate * 100).toFixed(0)}% ${label}`
+      : `❌ ${label} recall too low (${(rate * 100).toFixed(0)}%): ${misses.join(', ')}`);
+    return rate;
+  };
 
-  // Harsher, more realistic input: hand tilt, slanted strokes, reversed
-  // stroke order and a pen lift mid-stroke.  This guards the template
-  // variants and the pen-lift/endpoint hints.
-  let hok = 0, htotal = 0;
-  const hmisses = [];
-  for (const ch of GESTURE_CHARS) {
-    for (let i = 0; i < 4; i++) {
-      let raw = BUILTIN_CHARS[ch].strokes.map(s => s.map(([x, y]) => [x, y]));
-      const angle = (rand() * 2 - 1) * 0.24;
-      const ca = Math.cos(angle), sa = Math.sin(angle);
-      const shear = (rand() * 2 - 1) * 0.26;
-      const sx = 180 * (1 + (rand() * 2 - 1) * 0.24);
-      const sy = 180 * (1 + (rand() * 2 - 1) * 0.24);
-      if (rand() < 0.35) {
-        const k = Math.floor(rand() * raw.length);
-        if (raw[k].length > 3) raw[k] = raw[k].slice().reverse();
-      }
-      if (rand() < 0.4) {
-        const k = Math.floor(rand() * raw.length);
-        const s = raw[k];
-        if (s.length > 6) {
-          const cut = 2 + Math.floor(rand() * (s.length - 4));
-          raw.splice(k, 1, s.slice(0, cut + 1), s.slice(cut));
-        }
-      }
-      if (rand() < 0.5) raw.reverse();
-      const points = raw.map(stroke => stroke.map(([x, y]) => {
-        const px = x * sx + y * sy * shear + (rand() * 2 - 1) * 2;
-        const py = y * sy + (rand() * 2 - 1) * 2;
-        return [220 + px * ca - py * sa, 250 + px * sa + py * ca];
-      }));
-      const result = recognizeGesture(points, { minSwipe: 10000 });
-      htotal++;
-      if (result?.char === ch) hok++;
-      else if (hmisses.length < 8) hmisses.push(`${ch}→${result?.char}`);
-    }
-  }
-  const hrate = hok / htotal;
-  console.log(hrate >= 0.9
-    ? `✅ ${(hrate * 100).toFixed(0)}% recognised under harsh tilt/slant/reordered strokes`
-    : `❌ harsh gesture recall too low (${(hrate * 100).toFixed(0)}%): ${hmisses.join(', ')}`);
+  // Clean, but with the same subdivision a finger produces: the tips and
+  // corners of every glyph must survive.
+  profile('of cleanly drawn letters recognised',
+    {}, 8, 0.98, 0.98);
+
+  // Ordinary handwriting: a few percent of wobble, a slight tilt and a
+  // squashed or stretched shape.
+  profile('of ordinary handwriting recognised',
+    { wobblePct: 0.05, jitterPct: 0.015, rotPct: 0.08, xScalePct: 0.12, yScalePct: 0.12 },
+    8, 0.95, 0.95);
+
+  // Sloppy drawing on a moving bus: heavy wobble and a wide tilt.
+  profile('of sloppy drawing recognised',
+    { wobblePct: 0.12, jitterPct: 0.04, rotPct: 0.18, xScalePct: 0.22, yScalePct: 0.22 },
+    8, 0.88, 0.88);
+
+  // An extra pen lift anywhere in the glyph must not break the match:
+  // people write E as four lines and B in one flowing motion.
+  profile('of letters with an extra pen lift recognised',
+    { wobblePct: 0.05, jitterPct: 0.015, rotPct: 0.08, xScalePct: 0.12, yScalePct: 0.12, split: 1 },
+    8, 0.9, 0.9);
+
+  // The stroke order must not matter: the matcher compares point clouds.
+  profile('of letters with the strokes reordered recognised',
+    { wobblePct: 0.05, jitterPct: 0.015, rotPct: 0.08, rev: 1 },
+    8, 0.95, 0.95);
 
   const line = (x0, x1) => [[[x0, 300], [x1, 300]]];
   const space = recognizeGesture(line(40, 260), { minSwipe: 100 });

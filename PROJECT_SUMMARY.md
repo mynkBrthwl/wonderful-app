@@ -18,8 +18,9 @@ summary; it intentionally does not claim exact native parity.
   deep links, API settings, feature guide, About
 - **Templates** (`templates.js`): template model, paper sizes, renderer,
   enable/disable flag, playlist rank storage, import/export
-- **Input modes** (`modes.js`): Image Print, Observing, Notes, Draw, Swipe,
-  Keyboard, Swami, API, Voice, Eyes, Magic Square, Clock
+- **Input modes** (`modes.js`): Image Print, Observing, Notes, Draw, Keyboard,
+  Swami, API, Voice, Eyes, Magic Square, Clock, plus the black-screen gesture
+  input offered as a per-mode switch inside Notes, Eyes, Magic Square and Clock
 - **Handwriting** (`handwriting.js`, `hand-alphabet.js`, `hand-capture.js`):
   stroke renderer, built-in alphabet, guided recorder, hand management
 - **Magic Square and Clock** (`reveals.js`): separate Home features with visible

@@ -16,6 +16,31 @@ import {
 
 /* ── Shared UI helpers ───────────────────────────────────── */
 
+/**
+ * Attributes that make an iOS text field silent.
+ *
+ * iOS shows a predictive / autocorrect bar for fields that do not opt out.
+ * While that bar is active the system keyboard plays a soft "correction"
+ * tick on every keystroke, which is very audible in a dark room and is
+ * useless for a prediction you are typing in secret.  Turning off
+ * spellcheck, autocorrect, autocapitalize and autocomplete removes the
+ * predictive bar entirely, so the keyboard stays quiet.
+ *
+ * `autocapitalize` is kept configurable because some fields legitimately
+ * want capitals.
+ */
+const QUIET_FIELD = {
+  autocomplete: 'off',
+  autocorrect: 'off',
+  autocapitalize: 'off',
+  spellcheck: 'false'
+};
+
+/** Builds a text field that does not trigger the iOS keyboard sounds. */
+function quietField(tag, attrs = {}) {
+  return h(tag, { ...QUIET_FIELD, ...attrs });
+}
+
 export const h = (tag, attrs = {}, ...children) => {
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
@@ -49,7 +74,6 @@ export const MODES = [
   { id: 'observing',label: 'Observing',    icon: 'M12 4.5A7.5 7.5 0 1 0 12 19.5 7.5 7.5 0 0 0 12 4.5Zm0 2a5.5 5.5 0 1 1 0 11 5.5 5.5 0 0 1 0-11Zm0 3.5a2 2 0 1 0 0 4 2 2 0 0 0 0-4Z' },
   { id: 'notes',    label: 'Notes',        icon: 'M5 3h11l4 4v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Zm10 1.5V8h3.5L15 4.5ZM7 11h10v1.5H7V11Zm0 3.5h10V16H7v-1.5Z' },
   { id: 'draw',     label: 'Draw',         icon: 'M3 17.2 14.7 5.5a2.1 2.1 0 0 1 3 3L6 20H3v-2.8Zm12.9-10.2 1.6 1.6-1.1 1.1-1.6-1.6 1.1-1.1ZM4.5 19.5h2.3l9.8-9.8-2.3-2.3L4.5 17.2v2.3Z' },
-  { id: 'swipe',    label: 'Swipe',        icon: 'M11 2h2v6h-2V2Zm0 14h2v6h-2v-6ZM2 11h6v2H2v-2Zm14 0h6v2h-6v-2ZM12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10Zm0 2.2a2.8 2.8 0 1 1 0 5.6 2.8 2.8 0 0 1 0-5.6Z' },
   { id: 'keyboard', label: 'Keyboard',     icon: 'M3 5h18a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Zm2 2v2h2V7H5Zm3 0v2h2V7H8Zm3 0v2h2V7h-2Zm3 0v2h2V7h-2Zm3 0v2h2V7h-2ZM5 10.5v2h2v-2H5Zm3 0v2h2v-2H8Zm3 0v2h8v-2h-8ZM5 14v2h14v-2H5Z' },
   { id: 'swami',    label: 'Swami',        icon: 'M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Zm1.5 3v2h4V7h-4Zm6 0v2h7V7h-7Zm-6 4v2h7v-2h-7Zm9 0v2h4v-2h-4Zm-9 4v2h4v-2h-4Zm6 0v2h7v-2h-7Z' },
   { id: 'api',      label: 'API',          icon: 'M12 2a3 3 0 0 1 3 3v1h1a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4h-1.6l-2.3 2.3a1 1 0 0 1-1.4 0L8.4 18H7a4 4 0 0 1-4-4v-4a4 4 0 0 1 4-4h1V5a3 3 0 0 1 3-3Zm0 2a1 1 0 0 0-1 1v2H8a2 2 0 0 0-2 2v4a2 2 0 0 0 2 2h2.6l1.4 1.4 1.4-1.4H16a2 2 0 0 0 2-2v-4a2 2 0 0 0-2-2h-3V5a1 1 0 0 0-1-1Zm-2 7h8v2h-8v-2Z' },
@@ -167,7 +191,7 @@ function observingMode() {
     reader.readAsDataURL(file);
   });
 
-  const field = h('textarea', { class: 'field', placeholder: 'Prediction to reveal…' });
+  const field = quietField('textarea', { class: 'field', placeholder: 'Prediction to reveal…' });
   const auto = h('div', { class: 'set-row' },
     h('div', { class: 'grow' }, h('div', { class: 'name' }, 'Auto trigger on motion')),
     toggle(false, (v) => {
@@ -195,7 +219,7 @@ function observingMode() {
 /* ═══ 3. Notes ═════════════════════════════════════════════ */
 function notesMode() {
   const wrap = h('div');
-  const field = h('textarea', { class: 'field mono', placeholder: 'Write your prediction…', rows: '7' });
+  const field = quietField('textarea', { class: 'field mono', placeholder: 'Write your prediction…', rows: '7' });
   const lines = h('p', { class: 'hint' }, 'Each line becomes one template field.');
   field.addEventListener('input', () => {
     const parts = field.value.split('\n').filter(s => s.trim());
@@ -205,7 +229,14 @@ function notesMode() {
       : 'Each line becomes one template field.';
   });
   wrap.append(field, lines);
-  return { title: 'Notes Mode', body: wrap, onAction: () => { ctx.setValues(field.value.split('\n').filter(s => s.trim())); printCurrent(); } };
+  return attachSwipeToggle({
+    title: 'Notes Mode',
+    body: wrap,
+    onAction: () => { ctx.setValues(field.value.split('\n').filter(s => s.trim())); printCurrent(); }
+  }, 'notes', () => field.value, (text) => {
+    field.value = text;
+    field.dispatchEvent(new Event('input'));
+  });
 }
 
 /* ═══ 4. Draw ══════════════════════════════════════════════ */
@@ -238,97 +269,153 @@ function drawMode() {
     h('button', { class: 'tool', onclick: () => { ctx2.globalAlpha = 0.5; ctx2.strokeStyle = '#111'; } }, 'Pencil')
   );
   wrap.append(h('p', { class: 'hint' }, 'Sketch a prediction and print it.'), pad, actions);
-  return { title: 'Draw Mode', body: wrap, onAction: () => printCanvasEl(pad) };
+  return {
+    title: 'Draw Mode',
+    body: wrap,
+    onAction: () => printCanvasEl(pad)
+  };
 }
 
 /* ═══ 5. Swipe (dark screen gesture input) ═════════════════ */
-function swipeMode() {
-  const wrap = h('div');
 
+/**
+ * Modes that can host the dark-screen gesture input.
+ *
+ * The black screen is an *input method*, not a mode of its own: it is
+ * offered as a toggle inside the modes where writing a prediction by
+ * hand makes sense.  It is deliberately not offered where the mode
+ * already owns the whole screen or already has its own input device:
+ *
+ *   image     – the picture is the output; there is nothing to type
+ *   observing – the reveal is timed, not typed
+ *   draw      – the sketch pad is the output; there is nothing to type
+ *   api       – values arrive from an endpoint, not from a finger
+ *   swami     – its own on-screen keypad is the input
+ *   keyboard  – a physical or on-screen keyboard is the input
+ *   voice     – the microphone is the input
+ *
+ * Magic Square and Clock do offer it, because their input is a number:
+ * the recogniser reads the digits off the black screen and the reveal
+ * is drawn from them.
+ */
+export const SWIPE_TOGGLE_MODES = ['notes', 'eyes', 'magic', 'clock'];
+
+/** True when a mode offers the dark-screen gesture input. */
+export function hasSwipeToggle(modeId) {
+  return SWIPE_TOGGLE_MODES.includes(modeId);
+}
+
+/**
+ * Attaches the dark-screen toggle to a mode's body.
+ *
+ * The mode keeps ownership of its own text: the toggle only reads it
+ * when the black screen opens and writes back whatever was drawn.
+ *
+ * @param {object} mode the mode descriptor returned by a mode factory
+ * @param {string} modeId
+ * @param {() => string} [currentText]
+ * @param {(text: string) => void} [onText]
+ * @param {(text: string) => boolean} [print] custom print action
+ * @param {string} [hint] mode-specific explanation
+ */
+function attachSwipeToggle(mode, modeId, currentText, onText, print, hint) {
+  if (!hasSwipeToggle(modeId)) return mode;
+  const toggle = swipeToggle(modeId, { currentText, onText, print, hint });
+  mode.body.append(toggle.element);
+  const previousCleanup = mode.cleanup;
+  mode.cleanup = () => {
+    toggle.cleanup();
+    previousCleanup?.();
+  };
+  return mode;
+}
+
+/**
+ * Builds the dark-screen input toggle for a mode.
+ *
+ * The toggle remembers whether it is on in the app settings, and adds a
+ * button that turns the screen black for as long as the user wants.
+ * The characters drawn on the black screen are appended to whatever the
+ * mode already holds, so the mode's own output stays the single source
+ * of truth.
+ *
+ * @param {string} modeId
+ * @param {object} opts
+ * @param {() => string} [opts.currentText] reads the mode's current text
+ * @param {(text: string) => void} [opts.onText] receives the new text
+ * @param {(text: string) => boolean} [opts.print] custom print action used
+ *   by the auto-print countdown instead of the plain template print
+ * @param {string} [opts.hint] mode-specific explanation
+ * @returns {{ element: HTMLElement, cleanup: () => void }}
+ */
+export function swipeToggle(modeId, { currentText, onText, print, hint } = {}) {
+  const settings = ctx.settings?.() || {};
+  const key = `swipeToggle_${modeId}`;
   const delaySeconds = () => {
     const n = Number(ctx.settings?.()?.swipeAutoPrintSeconds);
     return Number.isFinite(n) && n > 0 ? Math.min(10, Math.max(5, n)) : 7;
   };
 
-  const field = h('textarea', {
-    class: 'field mono',
-    rows: '3',
-    placeholder: 'Drawn characters appear here…',
-    autocomplete: 'off',
-    autocapitalize: 'characters',
-    spellcheck: 'false'
-  });
-  const history = h('p', { class: 'hint' });
-  const delayValue = h('div', { class: 'val' });
-
-  let text = '';
-  let lastPrinted = '';
-  let disposed = false;
+  let enabled = settings[key] !== false;
+  let text = currentText?.() ?? '';
   let darkCleanup = null;
+  let disposed = false;
 
-  const sync = () => {
-    if (field.value !== text) field.value = text;
-    ctx.setValues([text]);
-    history.textContent = lastPrinted ? `Last printed: ${lastPrinted}` : '';
-    delayValue.textContent = `${delaySeconds()} seconds after the last character`;
+  const save = () => {
+    const s = ctx.settings?.();
+    if (!s) return;
+    s[key] = enabled;
+    ctx.saveSettings?.();
   };
 
-  field.addEventListener('input', () => {
-    text = field.value;
-    ctx.setValues([text]);
-  });
-
   const enterDark = () => {
-    if (disposed) return;
-    darkCleanup?.();
+    if (disposed || darkCleanup) return;
     darkCleanup = mountSwipeDarkScreen({
       initialText: text,
       delaySeconds,
-      onText: (next) => { text = next; sync(); },
-      onPrinted: (value) => { lastPrinted = value; sync(); },
-      onExit: () => { darkCleanup = null; sync(); }
+      print,
+      onText: (next) => {
+        text = next;
+        onText?.(next);
+      },
+      onPrinted: () => { /* the mode's own text already holds the value */ },
+      onExit: () => { darkCleanup = null; }
     });
   };
 
-  wrap.append(
-    h('p', { class: 'hint' },
-      'Swipe Mode turns the screen black, like a phone that is switched off. Draw capital letters ' +
-      'and digits with one or more strokes. The prediction prints by itself a few seconds after the ' +
-      'last character; use a 3-finger tap to leave the black screen.'),
-    field,
-    h('div', { class: 'toolbar' },
-      h('button', { class: 'tool', onclick: enterDark }, 'Enter black screen'),
-      h('button', {
-        class: 'tool',
-        onclick: () => { text = ''; sync(); ctx.toast('Cleared'); }
-      }, 'Clear')
-    ),
-    history,
-    h('div', { class: 'set-card mt' },
-      h('div', { class: 'set-row' },
-        h('div', { class: 'grow' },
-          h('div', { class: 'name' }, 'Auto-print delay'),
-          delayValue)),
-      h('div', { class: 'set-row' },
-        h('div', { class: 'grow' },
-          h('div', { class: 'name' }, 'On the black screen'),
-          h('div', { class: 'val' }, '3-finger tap exits · 2-finger tap undoes')))
-    ),
-    h('p', { class: 'hint' }, 'Change the delay in Settings → Swipe mode.'),
-    h('p', { class: 'hint' }, 'Swipe right for a space · swipe left to delete.')
+  const button = h('button', {
+    class: 'tool',
+    onclick: enterDark
+  }, 'Enter black screen');
+
+  const row = h('div', { class: 'set-row' },
+    h('div', { class: 'grow' },
+      h('div', { class: 'name' }, 'Black screen input'),
+      h('div', { class: 'val' }, 'Turn the screen black and write with your finger')),
+    toggle(enabled, (v) => {
+      enabled = v;
+      save();
+      button.disabled = !v;
+      button.style.display = v ? '' : 'none';
+    })
   );
 
-  // Open straight into the dark screen, matching the requested flow.
-  enterDark();
+  button.disabled = !enabled;
+  button.style.display = enabled ? '' : 'none';
+
+  const element = h('div', { class: 'set-card' },
+    row,
+    h('div', { class: 'toolbar', style: 'padding:8px 16px 14px' }, button),
+    h('p', { class: 'hint', style: 'padding:0 16px 14px' },
+      hint || (
+        'The screen turns black, like a phone that is switched off. Draw capital letters and ' +
+        'digits; the prediction prints itself a few seconds after the last character. ' +
+        'Three fingers tap leaves the black screen, two undo.')
+      )
+  );
 
   return {
-    title: 'Swipe Mode',
-    body: wrap,
-    onAction: () => {
-      if (!text.trim()) { ctx.toast('No prediction yet'); return; }
-      ctx.setValues([text]);
-      printCurrent();
-    },
+    element,
     cleanup: () => {
       disposed = true;
       darkCleanup?.();
@@ -349,8 +436,21 @@ function vibrate(pattern) {
  * - Any further character resets the auto-print countdown.
  * - 2-finger tap removes the last character.
  * - 3-finger tap (or Escape on desktop) exits back to the mode UI.
+ *
+ * @param {object} o
+ * @param {string} [o.initialText]       text the surface starts with
+ * @param {() => number} [o.delaySeconds] auto-print delay in seconds
+ * @param {(text: string) => void} [o.onText] receives the new text
+ * @param {(text: string) => void} [o.onPrinted] called after a successful print
+ * @param {(text: string) => boolean} [o.print] custom print action; it
+ *   returns false when it declined the print (e.g. the number was invalid),
+ *   in which case the text is kept and no toast is shown.
+ * @param {() => void} [o.onExit]
+ * @returns {() => void} a function that removes the black screen
  */
-function mountSwipeDarkScreen({ initialText = '', delaySeconds, onText, onPrinted, onExit }) {
+export function mountSwipeDarkScreen({
+  initialText = '', delaySeconds, onText, onPrinted, print, onExit
+}) {
   const layer = h('div', {
     class: 'swipe-dark',
     role: 'application',
@@ -425,6 +525,22 @@ function mountSwipeDarkScreen({ initialText = '', delaySeconds, onText, onPrinte
     }
 
     try {
+      // A mode can take over the print: Magic Square and Clock read a
+      // number off the black screen and print their own reveal.
+      if (print) {
+        if (print(value) === false) {
+          // The mode rejected the input (e.g. the number was invalid).
+          // The text is kept so it can be corrected.
+          vibrate([40, 60, 40]);
+          return;
+        }
+        onPrinted?.(value);
+        text = '';
+        onText?.(text);
+        vibrate([25, 40, 90]);
+        return;
+      }
+
       ctx.setValues([value]);
       const tpl = ctx.tpl();
       const opts = printOpts();
@@ -668,7 +784,7 @@ function mountSwipeDarkScreen({ initialText = '', delaySeconds, onText, onPrinte
 /* ═══ 6. Keyboard ══════════════════════════════════════════ */
 function keyboardMode() {
   const wrap = h('div');
-  const field = h('input', { type: 'text', class: 'field', style: 'min-height:0', placeholder: 'Type prediction…', autocomplete: 'off', autocapitalize: 'characters' });
+  const field = quietField('input', { type: 'text', class: 'field', style: 'min-height:0', placeholder: 'Type prediction…' });
   field.addEventListener('input', () => ctx.setValues([field.value]));
   wrap.append(
     h('p', { class: 'hint' }, 'Type discreetly. A paired Bluetooth keyboard works the same way.'),
@@ -734,15 +850,12 @@ function apiMode() {
     ctx.setValues([text]);
   }
 
-  const input = h('input', {
+  const input = quietField('input', {
     type: 'url',
     class: 'field',
     style: 'min-height:0;padding:10px;font-size:13px',
     placeholder: 'https://example.com/api',
-    value: savedEndpoint(),
-    autocomplete: 'off',
-    autocapitalize: 'off',
-    spellcheck: 'false'
+    value: savedEndpoint()
   });
 
   async function fetchNow(manual = false) {
@@ -968,24 +1081,24 @@ function eyesMode() {
   }
 
   wrap.append(status, h('div', { class: 'mt' }, video), h('div', { class: 'toolbar' }, start), out);
-  return {
+  return attachSwipeToggle({
     title: 'Eyes Mode', body: wrap,
     onAction: () => { if (out.textContent) { ctx.setValues([out.textContent]); printCurrent(); } },
     cleanup: () => { cancelAnimationFrame(raf); stream?.getTracks().forEach(t => t.stop()); }
-  };
+  }, 'eyes', () => out.textContent, (text) => {
+    out.textContent = text;
+    ctx.setValues(text ? [text] : []);
+  });
 }
 
 /* ═══ 11. Magic Square ═════════════════════════════════════ */
 function magicMode() {
   const wrap = h('div');
-  const field = h('input', {
+  const field = quietField('input', {
     type: 'text',
     class: 'field reveal-input',
     inputmode: 'numeric',
-    placeholder: `Magic total (${MAGIC_MIN} or more)`,
-    autocomplete: 'off',
-    autocapitalize: 'off',
-    spellcheck: 'false'
+    placeholder: `Magic total (${MAGIC_MIN} or more)`
   });
   const note = h('p', { class: 'hint' },
     'Every row, column and diagonal will sum to your number.');
@@ -1018,6 +1131,20 @@ function magicMode() {
     }
   }, 'Shuffle');
 
+  // Prints the magic square for a total.  Shared by the Print button and
+  // by the black screen, which reads the number off the screen.
+  const printMagic = (value) => {
+    const n = parseInt(String(value ?? '').replace(/[^0-9]/g, ''), 10);
+    if (!Number.isFinite(n) || n < MAGIC_MIN) {
+      ctx.toast(`Enter a total of ${MAGIC_MIN} or more`);
+      return false;
+    }
+    const opts = printOpts({ handwriting: true, orientation });
+    printReveal(renderMagicSquare(ctx.tpl(), n, opts),
+      `reveal:magic:${n}:${orientation}:${JSON.stringify(opts.hand)}`);
+    return true;
+  };
+
   wrap.append(
     h('p', { class: 'hint' },
       'Enter a total and print a handwritten magic square.'),
@@ -1027,34 +1154,32 @@ function magicMode() {
     preview
   );
 
-  return {
+  return attachSwipeToggle({
     title: 'Magic Square',
     body: wrap,
-    onAction: () => {
-      const n = parseInt(field.value.replace(/[^0-9]/g, ''), 10);
-      if (!Number.isFinite(n) || n < MAGIC_MIN) {
-        ctx.toast(`Enter a total of ${MAGIC_MIN} or more`);
-        field.focus();
-        return;
-      }
-      const opts = printOpts({ handwriting: true, orientation });
-      printReveal(renderMagicSquare(ctx.tpl(), n, opts),
-        `reveal:magic:${n}:${orientation}:${JSON.stringify(opts.hand)}`);
-    }
-  };
+    onAction: () => printMagic(field.value)
+  }, 'magic',
+    () => field.value,
+    (text) => {
+      field.value = text;
+      field.dispatchEvent(new Event('input'));
+    },
+    // The black screen reads the number and prints the magic square for it.
+    (text) => printMagic(text),
+    'The screen turns black, like a phone that is switched off. Write the magic total ' +
+    `(${MAGIC_MIN} or more) with your finger; the magic square is printed a few seconds ` +
+    'after the last digit. Three fingers tap leaves the black screen, two undo.'
+  );
 }
 
 /* ═══ 12. Clock ════════════════════════════════════════════ */
 function clockMode() {
   const wrap = h('div');
-  const field = h('input', {
+  const field = quietField('input', {
     type: 'text',
     class: 'field reveal-input',
     inputmode: 'numeric',
-    placeholder: 'Time (9:30 or 2130)',
-    autocomplete: 'off',
-    autocapitalize: 'off',
-    spellcheck: 'false'
+    placeholder: 'Time (9:30 or 2130)'
   });
   const note = h('p', { class: 'hint' },
     'Enter a time and print a hand-sketched analog clock.');
@@ -1086,6 +1211,20 @@ function clockMode() {
     }
   }, 'Use current time');
 
+  // Prints the analog clock for a time.  Shared by the Print button and
+  // by the black screen, which reads the time off the screen.
+  const printClock = (value) => {
+    const t = parseTime(value);
+    if (!t) {
+      ctx.toast('Enter a time such as 9:30 or 2130');
+      return false;
+    }
+    const opts = printOpts({ handwriting: true });
+    printReveal(renderClock(ctx.tpl(), t.hour, t.minute, opts),
+      `reveal:clock:${t.hour}:${t.minute}:${JSON.stringify(opts.hand)}`);
+    return true;
+  };
+
   wrap.append(
     h('p', { class: 'hint' },
       'Enter a time and print a hand-sketched analog clock.'),
@@ -1095,21 +1234,22 @@ function clockMode() {
     preview
   );
 
-  return {
+  return attachSwipeToggle({
     title: 'Clock',
     body: wrap,
-    onAction: () => {
-      const t = parseTime(field.value);
-      if (!t) {
-        ctx.toast('Enter a time such as 9:30 or 2130');
-        field.focus();
-        return;
-      }
-      const opts = printOpts({ handwriting: true });
-      printReveal(renderClock(ctx.tpl(), t.hour, t.minute, opts),
-        `reveal:clock:${t.hour}:${t.minute}:${JSON.stringify(opts.hand)}`);
-    }
-  };
+    onAction: () => printClock(field.value)
+  }, 'clock',
+    () => field.value,
+    (text) => {
+      field.value = text;
+      field.dispatchEvent(new Event('input'));
+    },
+    // The black screen reads the time and prints the clock for it.
+    (text) => printClock(text),
+    'The screen turns black, like a phone that is switched off. Write the time ' +
+    '(9:30, or 2130 for 21:30) with your finger; the clock is printed a few seconds ' +
+    'after the last digit. Three fingers tap leaves the black screen, two undo.'
+  );
 }
 
 /* ── Shared printing ─────────────────────────────────────── */
@@ -1214,7 +1354,6 @@ export const MODE_FACTORIES = {
   observing: observingMode,
   notes: notesMode,
   draw: drawMode,
-  swipe: swipeMode,
   keyboard: keyboardMode,
   swami: swamiMode,
   api: apiMode,

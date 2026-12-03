@@ -190,7 +190,9 @@ export function renderTemplate(tpl, values = [], opts = {}) {
   ctx.fillStyle = ink;
   ctx.textBaseline = 'middle';
 
-  const handText = (text, cellTop, cellH, anchorX, maxW, maxSize, alignMode) => {
+  // Lays a hand-written value out in its cell without drawing it, so the
+  // label can be placed against the real ink box before anything is painted.
+  const handLayout = (text, cellTop, cellH, maxW, maxSize, reserve = 0) => {
     const maxS = maxSize * handScale;
     const o = { ...handStyle, maxWidth: maxW };
     let size = fitHandSize(text, maxW, maxS, Math.max(8, 9 * scale), o);
@@ -198,14 +200,17 @@ export function renderTemplate(tpl, values = [], opts = {}) {
     let lh = lineHeightOf(size, o);
     // Keep wrapped blocks inside short papers (slip / ticket cells).
     const blockPx = (m.lines.length - 1) * lh + size * 1.5;
-    const maxBlock = cellH * 0.92;
+    const maxBlock = Math.max(8, cellH * 0.92 - reserve);
     if (blockPx > maxBlock) {
       size *= maxBlock / blockPx;
       m = measureHand(text, size, o);
       lh = lineHeightOf(size, o);
     }
-    const base = cellTop + (cellH - (m.lines.length - 1) * lh) / 2 + size * 0.42;
-    drawHandText(ctx, text, anchorX, base, { ...o, size, align: alignMode });
+    const usedH = (m.lines.length - 1) * lh + size * 1.5;
+    // The block sits at the bottom of the cell so the label's strip above
+    // it stays free.
+    const base = cellTop + reserve + (cellH - reserve - usedH) / 2 + size * 0.42;
+    return { size, base, lines: m.lines.length, lh, opts: o };
   };
 
   // Fold guides for ticket paper: short edge notches rather than a crease
@@ -225,24 +230,148 @@ export function renderTemplate(tpl, values = [], opts = {}) {
     const v = String(values[i] ?? '').trim();
     const cellTop = margin + blockH * i;
     const cx = align === 'left' ? margin : align === 'right' ? W - margin : W / 2;
-    let size;
+    const text = v || f;
+
+    // The value is fitted exactly as before.  It is only measured, so the
+    // label can be placed against its real ink box.
+    let ink;          // { capTop, inkH } of the value before any shift
+    let drawValue;    // paints the value, offset by the label's shift
+    let fontSize = (opts.fontSize || 44) * scale;
+    const centreY = cellTop + blockH / 2;
+    // A label needs a strip of its own above the value.  The strip is only
+    // reserved when the value would otherwise leave no room for it, so a
+    // roomy cell keeps its value exactly where it was.
+    const wantLabel = !!(opts.showLabels && v);
+    const labelStrip = LABEL_SIZE * scale + 4 * scale;
+    const reserve = wantLabel && blockH < labelStrip * 2 ? labelStrip : 0;
+    // The plain (no label) output must stay byte-identical to the renderer
+    // before labels existed, so the value is only moved when a label is
+    // actually drawn.
+    const plain = !wantLabel;
     if (hand) {
-      size = fitHandSize(v || f, usableW, (opts.fontSize || 44) * 0.62 * scale * handScale,
-        Math.max(8, 9 * scale), { ...handStyle, maxWidth: usableW });
-      handText(v || f, cellTop, blockH, cx, usableW, (opts.fontSize || 44) * 0.62 * scale, align);
+      const lay = handLayout(text, cellTop, blockH, usableW, (opts.fontSize || 44) * 0.62 * scale,
+        reserve);
+      ink = {
+        capTop: lay.base - HAND_ASCENT * lay.size,
+        inkH: HAND_ASCENT * lay.size + (lay.lines - 1) * lay.lh + HAND_DESCENT * lay.size
+      };
+      drawValue = (dy) => drawHandText(ctx, text, cx, lay.base + dy,
+        { ...lay.opts, size: lay.size, align });
     } else {
-      size = fitFontSize(ctx, v || f, usableW, (opts.fontSize || 44) * scale, fontStack, 16 * scale);
+      const size = fitFontSize(ctx, text, usableW, fontSize, fontStack, 16 * scale);
+      fontSize = size;
       ctx.font = `${size}px ${fontStack}`;
       ctx.textAlign = align;
-      ctx.fillText(v || f, cx, cellTop + blockH / 2);
+      if (plain) {
+        // Exactly as before: the canvas' `middle` baseline, value centred
+        // in its cell.
+        ctx.textBaseline = 'middle';
+        ink = middleInkBox(ctx, text, size, centreY);
+        drawValue = (dy) => {
+          ctx.font = `${size}px ${fontStack}`;
+          ctx.textAlign = align;
+          ctx.textBaseline = 'middle';
+          ctx.fillText(text, cx, centreY + dy);
+        };
+      } else {
+        // The value is painted with an explicit alphabetic baseline, so the
+        // label can be placed against exactly the geometry the browser uses.
+        // (The canvas' `middle` baseline is not the middle of the ink, which
+        // is why the baseline is computed rather than assumed.)
+        // The value sits below the label's strip.
+        const centre = centreY + reserve / 2;
+        const base = valueBaseline(ctx, text, size, centre);
+        const inkBox = inkBounds(ctx, text, size, base);
+        ink = { capTop: inkBox.top, inkH: inkBox.bottom - inkBox.top };
+        drawValue = (dy) => {
+          ctx.font = `${size}px ${fontStack}`;
+          ctx.textAlign = align;
+          ctx.textBaseline = 'alphabetic';
+          ctx.fillText(text, cx, base + dy);
+        };
+      }
+    }
+    // The value must fit inside its own cell.  A long value in a short
+    // cell is shrunk (and wrapped) until it fits, so it can never run
+    // into the neighbouring field — with or without a label.  Without a
+    // label the plain output is left exactly as it was.
+    if (wantLabel && (ink.capTop < cellTop || ink.capTop + ink.inkH > cellTop + blockH)) {
+      if (hand) {
+        // Handwriting shrinks to the cell height.
+        const room = blockH * 0.92;
+        const need = ink.inkH;
+        if (need > room && need > 0) {
+          const k = room / need;
+          const lay = handLayout(text, cellTop, blockH, usableW, (opts.fontSize || 44) * 0.62 * scale * k,
+            reserve);
+          const ink2 = {
+            capTop: lay.base - HAND_ASCENT * lay.size,
+            inkH: HAND_ASCENT * lay.size + (lay.lines - 1) * lay.lh + HAND_DESCENT * lay.size
+          };
+          ink = ink2;
+          drawValue = (dy) => drawHandText(ctx, text, cx, lay.base + dy,
+            { ...lay.opts, size: lay.size, align });
+        }
+      } else {
+        const avail = blockH * 0.92;
+        const cur = ink.inkH;
+        if (cur > avail && cur > 0) {
+          const k = avail / cur;
+          const size2 = Math.max(10 * scale, Math.floor(fontSize * k));
+          ctx.font = `${size2}px ${fontStack}`;
+          const base2 = valueBaseline(ctx, text, size2, centreY + reserve / 2);
+          const ink2 = inkBounds(ctx, text, size2, base2);
+          ink = { capTop: ink2.top, inkH: ink2.bottom - ink2.top };
+          drawValue = (dy) => {
+            ctx.font = `${size2}px ${fontStack}`;
+            ctx.textAlign = align;
+            ctx.textBaseline = 'alphabetic';
+            ctx.fillText(text, cx, base2 + dy);
+          };
+        }
+      }
     }
 
-    if (opts.showLabels && v) {
+    // Label: above the value, never touching it, clipped to its own cell
+    // so it can never reach into the neighbouring field.
+    let labelPlan = null;
+    if (wantLabel) {
+      const label = f.toUpperCase();
+      const labelSize = fitFontSize(ctx, label, usableW, LABEL_SIZE * scale, fontStack, MIN_LABEL_SIZE * scale);
+      const labelCap = capHeight(ctx, label, labelSize);
+      const gap = Math.max(2 * scale, labelSize * 0.2);
+      // A label that cannot be read is worse than no label at all.
+      if (ctx.measureText(label).width <= usableW) {
+        const place = labelPlacement({
+          cellTop, cellH: blockH,
+          valueCapTop: ink.capTop, valueInkH: ink.inkH,
+          labelCap, gap,
+          minLabelCap: labelCap * (MIN_LABEL_SIZE * scale) / labelSize
+        });
+        if (place) {
+          labelPlan = {
+            text: label,
+            size: labelSize * (place.labelCap / labelCap),
+            baseline: place.labelBaseline,
+            shift: place.valueShift
+          };
+        }
+      }
+    }
+
+    drawValue(labelPlan ? labelPlan.shift : 0);
+
+    if (labelPlan) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, cellTop, W, blockH);
+      ctx.clip();
       ctx.globalAlpha = .4;
-      ctx.font = `${13 * scale}px ${fontStack}`;
+      ctx.font = `${labelPlan.size}px ${fontStack}`;
       ctx.textAlign = align;
-      ctx.fillText(f.toUpperCase(), cx, cellTop + blockH / 2 + size * (hand ? 1.35 : .78));
-      ctx.globalAlpha = 1;
+      ctx.textBaseline = 'alphabetic';
+      ctx.fillText(labelPlan.text, cx, labelPlan.baseline);
+      ctx.restore();
     }
   });
 
@@ -261,6 +390,138 @@ function fitFontSize(ctx, text, maxWidth, maxSize, fontStack, minSize) {
   }
   ctx.font = `${size}px ${fontStack}`;
   return size;
+}
+
+/* ── Field labels ───────────────────────────────────────────── */
+
+// Label font sizes at scale 1.  The label hugs its value, so it only has
+// to be readable and wide enough for the cell.
+const LABEL_SIZE = 13;
+const MIN_LABEL_SIZE = 7;
+
+// Hand glyph units: baseline 0, x-height 1.0, cap height 1.4, descender +0.5.
+const HAND_ASCENT = 1.55;
+const HAND_DESCENT = 0.55;
+
+/**
+ * Places a field label above its value inside one cell.
+ *
+ * The label hugs its value: its baseline is exactly `gap` above the value's
+ * cap height, so the two can never touch, and the whole pair stays inside
+ * the cell.  When the cell is tight the value slides down — never past the
+ * cell's bottom — to make room, and the label shrinks to whatever space is
+ * left.  A label that would become too small to read is dropped instead of
+ * being drawn over the value.
+ *
+ * @param {object} o
+ * @param {number} o.cellTop      top of the cell
+ * @param {number} o.cellH        height of the cell
+ * @param {number} o.valueCapTop  y of the value's cap height (unshifted)
+ * @param {number} o.valueInkH    ink height of the value (cap top → ink bottom)
+ * @param {number} o.labelCap     cap height of the label at the wanted size
+ * @param {number} o.gap          clear space kept between label and value
+ * @param {number} o.minLabelCap  smallest cap height that still reads
+ * @returns {{labelCap:number, labelBaseline:number, valueShift:number}|null}
+ */
+export function labelPlacement({
+  cellTop, cellH, valueCapTop, valueInkH, labelCap, gap, minLabelCap
+}) {
+  const cellBottom = cellTop + cellH;
+  // Two ways to fit the label above the value:
+  //  a) the value stays where it is and the label tucks in above it;
+  //  b) the label rests on the cell's top edge and the value slides down.
+  // The bigger label wins, so a roomy cell keeps the value where it was.
+  const tucked = Math.min(labelCap, valueCapTop - gap - cellTop);
+  const pushed = Math.min(labelCap, cellH - valueInkH - gap);
+  let cap = Math.max(tucked, pushed);
+  if (cap < minLabelCap) return null;
+
+  let valueShift = 0;
+  let labelBaseline;
+  if (tucked >= pushed) {
+    // The value stays put; the label sits just above its cap height.
+    cap = tucked;
+    labelBaseline = valueCapTop - gap;
+  } else {
+    // The value slides down to the foot of the cell to make room.
+    cap = pushed;
+    valueShift = Math.max(0, (cellTop + cap + gap) - valueCapTop);
+    labelBaseline = valueCapTop + valueShift - gap;
+  }
+  // The value must never be pushed past the bottom of its own cell.
+  const room = cellBottom - (valueCapTop + valueInkH);
+  if (valueShift > room) return null;
+  // The label must stay inside its own cell as well: a label whose
+  // baseline would fall below the cell's bottom is dropped rather than
+  // drawn over the value that follows it.
+  if (labelBaseline > cellBottom) return null;
+  return { labelCap: cap, labelBaseline, valueShift };
+}
+
+/** Ink box of a value painted with `textBaseline = 'middle'`. */
+function middleInkBox(ctx, text, size, centreY) {
+  const prev = ctx.textBaseline;
+  ctx.textBaseline = 'alphabetic';
+  const m = ctx.measureText(text);
+  ctx.textBaseline = prev;
+  const fa = m.fontBoundingBoxAscent;
+  const fd = m.fontBoundingBoxDescent;
+  // 'middle' anchors the middle of the em square on centreY.
+  const offset = Number.isFinite(fa) && Number.isFinite(fd) ? (fa - fd) / 2 : size * 0.35;
+  const ascent = Number.isFinite(m.actualBoundingBoxAscent) ? m.actualBoundingBoxAscent : size * 0.72;
+  const descent = Number.isFinite(m.actualBoundingBoxDescent)
+    ? Math.max(0, m.actualBoundingBoxDescent) : size * 0.25;
+  return { capTop: centreY + offset - ascent, inkH: ascent + descent };
+}
+
+/**
+ * Ink box of a value painted with an explicit alphabetic baseline.
+ *
+ * Returns the ink's top (cap height line) and its bottom, so the label can
+ * be placed against the value's real ink.
+ */
+function inkBounds(ctx, text, size, baseline) {
+  const prev = ctx.textBaseline;
+  ctx.textBaseline = 'alphabetic';
+  const m = ctx.measureText(text);
+  ctx.textBaseline = prev;
+  const ascent = Number.isFinite(m.actualBoundingBoxAscent) ? m.actualBoundingBoxAscent : size * 0.72;
+  const descent = Number.isFinite(m.actualBoundingBoxDescent)
+    ? Math.max(0, m.actualBoundingBoxDescent) : size * 0.25;
+  return { top: baseline - ascent, bottom: baseline + descent };
+}
+
+/**
+ * Baseline of a value painted with `textBaseline = 'middle'`.
+ *
+ * Chrome and Safari place the baseline half the em box below the anchor
+ * point, but only report the font's own ascent and descent when the
+ * metrics are known.  When they are not (some fallback fonts), the
+ * baseline is derived from the glyph ink instead, which is what the
+ * browser effectively does.
+ */
+function valueBaseline(ctx, text, size, centreY) {
+  const prev = ctx.textBaseline;
+  ctx.textBaseline = 'alphabetic';
+  const m = ctx.measureText(text);
+  ctx.textBaseline = prev;
+  const fa = m.fontBoundingBoxAscent;
+  const fd = m.fontBoundingBoxDescent;
+  if (Number.isFinite(fa) && Number.isFinite(fd)) return centreY + (fa - fd) / 2;
+  const ascent = Number.isFinite(m.actualBoundingBoxAscent) ? m.actualBoundingBoxAscent : size * 0.72;
+  const descent = Number.isFinite(m.actualBoundingBoxDescent)
+    ? Math.max(0, m.actualBoundingBoxDescent) : size * 0.25;
+  return centreY - (ascent - descent) / 2;
+}
+
+/** Cap height (ink above the baseline) of the current font, in px. */
+function capHeight(ctx, text, size) {
+  const prev = ctx.textBaseline;
+  ctx.textBaseline = 'alphabetic';
+  const m = ctx.measureText(text);
+  ctx.textBaseline = prev;
+  const asc = m.actualBoundingBoxAscent;
+  return Number.isFinite(asc) && asc > 0 ? asc : size * 0.72;
 }
 
 const _imgCache = new Map();

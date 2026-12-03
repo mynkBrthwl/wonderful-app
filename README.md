@@ -5,7 +5,7 @@ A web-based app for creative predictions and printing.
 ## Features
 
 - **Handwritten Predictions**: every prediction is drawn from real pen strokes — a built-in single-stroke alphabet, or your own handwriting recorded stroke-by-stroke
-- **12 Input Modes**: Image Print, Observing, Notes, Draw, Swipe, Keyboard, Swami, API, Voice, Eyes, Magic Square, Clock
+- **11 Input Modes**: Image Print, Observing, Notes, Draw, Keyboard, Swami, API, Voice, Eyes, Magic Square, Clock — plus the black-screen gesture input, available as a switch inside the modes that support it
 - **Thermal Printer Support**: ESC/POS and TSPL protocols via CoreBluetooth on iOS, or Web Bluetooth / Web Serial in a browser
 - **Template System**: Multiple paper types, per-template fields and glyphs, enable/disable switches, import/export
 - **Configurable API Mode**: HTTP endpoint polling plus deep-link and `postMessage` input
@@ -27,7 +27,7 @@ wonderful-app/
 │   ├── js/
 │   │   ├── app.js     # Main app controller
 │   │   ├── modes.js   # All input modes
-│   │   ├── gesture-recognizer.js # Swipe black-screen character recogniser
+│   │   ├── gesture-recognizer.js # black-screen character recogniser
 │   │   ├── printer.js # ESC/POS + TSPL, halftoning, BLE/SPP transport
 │   │   ├── templates.js # Template model and rendering
 │   │   ├── handwriting.js # Stroke engine, hand storage, layout
@@ -234,45 +234,62 @@ hidden modes are removed from Home immediately.
 2. Observing - Print a library photo directly, or reveal a typed prediction
 3. Notes - One template field per line
 4. Draw - Freehand sketch pad printed directly
-5. Swipe - ink-free black-screen gesture input: draw capital letters/digits, auto-print after a configurable delay
-6. Keyboard - Typed predictions, including a paired Bluetooth keyboard
-7. Swami - Digital nail-writer keypad
-8. API - Configurable HTTP endpoint, deep link, and `postMessage`
-9. Voice - Native speech recognition on iOS; Web Speech dictation in browsers that expose it
-10. Eyes - Camera OCR via `TextDetector` (browser dependent; native OCR is a planned seam)
-11. Magic Square - Handwritten 4×4 square from a visible total
-12. Clock - Hand-sketched analog clock from a visible time
+5. Keyboard - Typed predictions, including a paired Bluetooth keyboard
+6. Swami - Digital nail-writer keypad
+7. API - Configurable HTTP endpoint, deep link, and `postMessage`
+8. Voice - Native speech recognition on iOS; Web Speech dictation in browsers that expose it
+9. Eyes - Camera OCR via `TextDetector` (browser dependent; native OCR is a planned seam)
+10. Magic Square - Handwritten 4×4 square from a visible total
+11. Clock - Hand-sketched analog clock from a visible time
 
 Observing, Voice, Eyes, the native URL scheme, playlist auto-advance, multiple
 simultaneous printers and the native template designer are the areas where the
 web build is not identical to the iOS app. See
 [docs/FEATURES.md](docs/FEATURES.md) for the per-feature parity matrix.
 
-### Swipe Mode (dark gesture input)
+### Black screen input (dark gesture input)
 
-Swipe Mode opens a **completely black screen**, like a phone that is switched
-off. Draw each capital letter or digit with one or more strokes; after a short
-pause the character is recognised and appended to the prediction. Once the last
-character has been drawn, the prediction prints automatically after the delay
-set in **Settings → Swipe mode** (5–10 seconds, default 7).
+The black screen is an **input method, not a mode of its own**. It is offered
+as a switch inside the modes where writing a prediction by hand makes sense:
+**Notes, Eyes, Magic Square and Clock**. It is deliberately not offered in
+Image Print, Observing, Draw, API, Swami, Keyboard and Voice, because those
+already own the whole screen, have their own input device, or receive their
+value from somewhere else.
+
+Turn the switch on inside the mode, then tap **Enter black screen**. The
+display turns **completely black**, like a phone that is switched off — no
+status bar, no clock, nothing. Draw each capital letter or digit with one or
+more strokes; after a short pause the character is recognised and appended to
+the prediction. Once the last character has been drawn, the prediction prints
+automatically after the delay set in **Settings → Black screen input**
+(5–10 seconds, default 7).
 
 - **3-finger tap** (or `Escape` on desktop) leaves the black screen.
 - **2-finger tap** (or `Backspace`) removes the last character.
 - **Swipe right** inserts a space; **swipe left** deletes.
 - A single short tap inserts a full stop.
 
+In **Magic Square** and **Clock** the black screen reads a *number* and prints
+the matching reveal rather than a plain template: write the magic total (27 or
+more) and the 4×4 magic square is printed, or write the time (`9:30`, or `2130`
+for 21:30) and the analog clock is printed. An invalid number is rejected, the
+input is kept so it can be corrected, and nothing is printed.
+
 The surface stays **completely black the whole time** — no ink, cursor or trace
 is drawn while a character is being written, so it looks like a phone that is
-off. Input is confirmed by haptics only. The mode UI behind it holds the editable
-prediction, the auto-print delay and the last printed value, so the text can
-still be checked or printed manually after exiting.
+off. Input is confirmed by haptics only. The switch is remembered per mode, so
+the black screen can be kept only where it is actually used.
 
 The recogniser (`src/js/gesture-recognizer.js`) is a multi-stroke `$1`-style
 matcher: gestures are normalised, resampled by arc length and compared with
 block-letter templates using a symmetric chamfer distance, so stroke order and
 multi-stroke letters are handled naturally. Templates cover a range of natural
-widths, slants and hand tilts, and pen-lift/endpoint hints separate otherwise
-similar shapes such as B and 8 or D and 0.
+widths, slants and hand tilts, and each glyph is also stored in a
+single-stroke form, so a letter written in one flowing motion is recognised
+just as well as one written in several. Pen-lift and endpoint hints separate
+otherwise similar shapes such as B and 8 or D and 0, but an *extra* pen lift
+never counts against a match — people write E as four lines and B in one
+motion, and both have to work.
 
 ### Design System
 

@@ -85,6 +85,13 @@ function polylineLength(points) {
  * Normalises a multi-stroke gesture and resamples it to a fixed
  * number of points.  Uniform scaling keeps the letter's aspect
  * ratio, so O/0 and M/W stay distinguishable.
+ *
+ * The point budget is shared out between the strokes by arc length.
+ * Splitting one stroke into two does not change the result: the two
+ * pieces receive exactly the share of the budget that the original
+ * stroke had, and each piece is sampled uniformly, so the resulting
+ * point cloud is identical.  That property is what lets the matcher
+ * tolerate an extra pen lift anywhere in the glyph.
  */
 function prepareGesture(strokes) {
   const clean = (strokes || [])
@@ -168,34 +175,69 @@ const VARIANTS = [
   [0.86, -0.10, -0.12]
 ];
 
+/**
+ * How the strokes of a glyph may be joined up.
+ *
+ * People do not all write a letter with the same number of pen lifts.
+ * E is one polyline in the built-in alphabet but many people draw it as
+ * four separate lines; B is three strokes but is often written in one
+ * continuous motion.  Each entry produces an extra set of templates so
+ * that both spellings are recognised.
+ *
+ *   'keep'  – the strokes as they are
+ *   'merge' – all strokes joined into one continuous stroke
+ */
+const STROKE_JOININGS = ['keep', 'merge'];
+
+/** Joins the strokes of a glyph into one continuous polyline. */
+function joinStrokes(strokes) {
+  if (strokes.length < 2) return strokes;
+  const joined = [];
+  for (const stroke of strokes) {
+    if (!joined.length) {
+      joined.push(stroke.slice());
+      continue;
+    }
+    // Continue from wherever the previous stroke ended, so the merged
+    // stroke follows the same route the eye expects.
+    const last = joined[joined.length - 1];
+    joined[joined.length - 1] = last.concat(stroke.slice(1));
+  }
+  return joined;
+}
+
 function buildTemplates() {
   const templates = [];
   for (const ch of GESTURE_CHARS) {
     const glyph = BUILTIN_CHARS[ch];
     if (!glyph?.strokes?.length) continue;
 
-    for (const [xScale, shear, rotation] of VARIANTS) {
-      const cos = Math.cos(rotation);
-      const sin = Math.sin(rotation);
-      let raw = glyph.strokes.map(stroke => stroke.map(([x, y]) => {
-        // Built-in glyph space already has y negative above the baseline,
-        // the same direction as screen coordinates, so no flip is needed.
-        const sx = x * xScale;
-        const sy = y;
-        const rx = sx * cos - sy * sin;
-        const ry = sx * sin + sy * cos;
-        return [rx + shear * ry, ry];
-      }));
+    for (const joining of STROKE_JOININGS) {
+      const base = joining === 'merge' ? joinStrokes(glyph.strokes) : glyph.strokes;
 
-      // Shear can push a glyph sideways; recentre so the shell
-      // thickness is even.
-      const all = raw.flat();
-      const b = bounds(all);
-      const shift = (b.minX + b.maxX) / 2;
-      raw = raw.map(stroke => stroke.map(([x, y]) => [x - shift, y]));
+      for (const [xScale, shear, rotation] of VARIANTS) {
+        const cos = Math.cos(rotation);
+        const sin = Math.sin(rotation);
+        let raw = base.map(stroke => stroke.map(([x, y]) => {
+          // Built-in glyph space already has y negative above the baseline,
+          // the same direction as screen coordinates, so no flip is needed.
+          const sx = x * xScale;
+          const sy = y;
+          const rx = sx * cos - sy * sin;
+          const ry = sx * sin + sy * cos;
+          return [rx + shear * ry, ry];
+        }));
 
-      const prepared = prepareGesture(raw);
-      if (prepared) templates.push({ char: ch, ...prepared });
+        // Shear can push a glyph sideways; recentre so the shell
+        // thickness is even.
+        const all = raw.flat();
+        const b = bounds(all);
+        const shift = (b.minX + b.maxX) / 2;
+        raw = raw.map(stroke => stroke.map(([x, y]) => [x - shift, y]));
+
+        const prepared = prepareGesture(raw);
+        if (prepared) templates.push({ char: ch, joining, ...prepared });
+      }
     }
   }
   return templates;
@@ -220,6 +262,29 @@ function chamfer(from, to) {
   return sum / Math.max(1, from.length);
 }
 
+/**
+ * Distance from every point in `need` to the closest point in `have`.
+ *
+ * This is deliberately one-sided.  When a user lifts the pen inside a
+ * stroke, the gesture gains stroke ends that the template does not
+ * have; those extra ends must not be held against the match.  A
+ * template end with no nearby gesture end, on the other hand, means a
+ * pen lift that is genuinely missing, and that is worth a penalty.
+ */
+function subsetDistance(need, have) {
+  if (!need.length) return 0;
+  let sum = 0;
+  for (const p of need) {
+    let best = Infinity;
+    for (const q of have) {
+      const d = distance(p, q);
+      if (d < best) best = d;
+    }
+    sum += best;
+  }
+  return sum / need.length;
+}
+
 function scoreTemplate(input, template) {
   const forward = chamfer(input.points, template.points);
   const backward = chamfer(template.points, input.points);
@@ -232,17 +297,20 @@ function scoreTemplate(input, template) {
   const aspectPenalty = Math.min(0.04, aspect * 0.024);
 
   // Pen lifts: B (three strokes) and 8 (one stroke) overlap heavily as
-  // point clouds, so a stroke-count mismatch is a cheap, reliable hint.
-  const strokePenalty = Math.min(0.05,
-    Math.abs(input.strokeCount - template.strokeCount) * 0.014);
+  // point clouds, so a missing stroke is a cheap, reliable hint.
+  // Only MISSING strokes count: an extra pen lift is just a different
+  // way of writing the same letter and must not be punished.
+  const missingStrokes = Math.max(0, template.strokeCount - input.strokeCount);
+  const strokePenalty = Math.min(0.08, missingStrokes * 0.025);
 
   // Where strokes start and end.  Drawing a D as one loop, or an 8 as
-  // two circles, changes the endpoints far more than the body.
+  // two circles, changes the endpoints far more than the body.  Again
+  // only the missing ends count: an extra pen lift simply adds an
+  // endpoint, which is free.
   let endPenalty = 0;
   if (input.endpoints?.length && template.endpoints?.length) {
-    const ef = chamfer(input.endpoints, template.endpoints);
-    const eb = chamfer(template.endpoints, input.endpoints);
-    endPenalty = Math.min(0.05, ((ef + eb) / 2) * 0.14);
+    const missing = subsetDistance(template.endpoints, input.endpoints);
+    endPenalty = Math.min(0.08, missing * 0.20);
   }
 
   return shape + aspectPenalty + strokePenalty + endPenalty;

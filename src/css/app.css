@@ -389,6 +389,15 @@ input, textarea, select { font: inherit; color: inherit; }
 .swipe-dark {
   position: fixed;
   inset: 0;
+  /* Cover the safe areas too. `inset:0` alone resolves against the
+     layout viewport, which on iOS stops above the status bar and the home
+     indicator, leaving the clock and the top data visible. */
+  top: calc(-1 * env(safe-area-inset-top, 0px));
+  left: calc(-1 * env(safe-area-inset-left, 0px));
+  right: calc(-1 * env(safe-area-inset-right, 0px));
+  bottom: calc(-1 * env(safe-area-inset-bottom, 0px));
+  width: 100vw;
+  height: 100vh;
   z-index: 250;
   background: #000;
   touch-action: none;

@@ -49,6 +49,24 @@ const h = (tag, attrs = {}, ...children) => {
   return el;
 };
 
+/**
+ * Attributes that keep iOS quiet.
+ *
+ * While the predictive/autocorrect bar is up, iOS plays a tick on every
+ * keystroke.  That is very audible when the app is used in the dark, so
+ * every text field opts out of the bar and the system sounds.
+ */
+const QUIET_FIELD = {
+  autocomplete: 'off',
+  autocorrect: 'off',
+  autocapitalize: 'none',
+  spellcheck: 'false'
+};
+
+/** Creates a text field that does not trigger the iOS keyboard sounds. */
+const quietField = (tag, attrs = {}) =>
+  h(tag, { ...QUIET_FIELD, ...attrs });
+
 const groupOf = (ch) =>
   /[a-z]/.test(ch) ? 'Lowercase'
   : /[A-Z]/.test(ch) ? 'Uppercase'
@@ -83,7 +101,7 @@ export function mountHandCapture(root, { existing = null, onDone, onCancel, star
 
   /* ── Intro ─────────────────────────────────────────────── */
   function renderIntro() {
-    const nameInput = h('input', { type: 'text', class: 'hand-name', value: state.name, placeholder: 'Name your handwriting' });
+    const nameInput = quietField('input', { type: 'text', class: 'hand-name', value: state.name, placeholder: 'Name your handwriting' });
 
     const countOf = (key) => new Set(CHAR_SETS[key].split('')).size;
     const setOptions = [
@@ -383,7 +401,7 @@ export function mountHandCapture(root, { existing = null, onDone, onCancel, star
     state.finished = true;
 
     const sample = h('canvas', { class: 'hand-sample', width: 576, height: 190 });
-    const nameInput = h('input', { type: 'text', class: 'hand-name', value: state.name });
+    const nameInput = quietField('input', { type: 'text', class: 'hand-name', value: state.name });
     const recorded = Object.keys(state.chars).filter(k => (state.chars[k] || []).length).length;
 
     const hand = {

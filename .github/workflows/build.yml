@@ -51,6 +51,8 @@ jobs:
         run: |
           # Idempotent: adds only the keys that are missing, and leaves the
           # Capacitor defaults (bundle id, version, launch screen) intact.
+          # UIViewControllerBasedStatusBarAppearance is enforced, so the
+          # status bar cannot reappear over the black screen.
           python3 scripts/apply_permissions.py ios/App/App/Info.plist
 
       - name: Sync Capacitor
@@ -150,6 +152,7 @@ jobs:
             echo "- Microphone prompt: `$(/usr/libexec/PlistBuddy -c 'Print :NSMicrophoneUsageDescription' "$APP_PATH/Info.plist")`"
             echo "- Fullscreen: `$(/usr/libexec/PlistBuddy -c 'Print :UIRequiresFullScreen' "$APP_PATH/Info.plist")`"
             echo "- Status bar hidden: `$(/usr/libexec/PlistBuddy -c 'Print :UIStatusBarHidden' "$APP_PATH/Info.plist")`"
+            echo "- Status bar controlled by the app: `$(/usr/libexec/PlistBuddy -c 'Print :UIViewControllerBasedStatusBarAppearance' "$APP_PATH/Info.plist")`"
             echo "- Capacitor runtime linked: $CAP_SYMBOLS symbols"
             echo "- BLE plugin linked: $BLE_SYMBOLS symbols"
             echo "- Speech plugin linked: $SPEECH_SYMBOLS symbols"
