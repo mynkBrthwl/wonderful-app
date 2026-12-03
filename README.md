@@ -75,6 +75,9 @@ cd wonderful-app
 node serve.js
 ```
 
+The server binds to `127.0.0.1` by default. Set `HOST=0.0.0.0` only when you
+need to reach it from another device on your network.
+
 The app will be available at:
 - Main app: http://localhost:8080/
 - Direct screens (used for screenshots and testing):

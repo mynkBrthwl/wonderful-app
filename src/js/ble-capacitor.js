@@ -323,7 +323,11 @@ const bluetoothPolyfill = {
 
     const request = {};
     if (services.length) request.services = services;
-    if (!options.acceptAllDevices && namePrefixes.length) request.namePrefix = namePrefixes[0];
+    // The native chooser honours a single name prefix. With several families
+    // requested, filter by service instead and validate the pick below.
+    if (!options.acceptAllDevices && namePrefixes.length === 1) {
+      request.namePrefix = namePrefixes[0];
+    }
 
     const device = await client.requestDevice(request);
     if (!device?.deviceId) throw new Error('No Bluetooth device selected');
@@ -344,7 +348,11 @@ const bluetoothPolyfill = {
     const client = await loadBleClient();
     await client.initialize();
     try {
-      const result = await client.getConnectedDevices({ services: [] });
+      // iOS only returns peripherals that advertise a requested service, so
+      // ask for the printer profile rather than an empty filter.
+      const result = await client.getConnectedDevices({
+        services: ['0000ff00-0000-1000-8000-00805f9b34fb']
+      });
       const devices = result?.devices || [];
       return devices.map((d) => {
         if (!knownDevices.has(d.deviceId)) {

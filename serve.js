@@ -5,7 +5,9 @@ const fs = require('fs');
 const path = require('path');
 const { execSync } = require('child_process');
 
-const PORT = 8080;
+const PORT = Number(process.env.PORT) || 8080;
+// Local-only by default. Set HOST=0.0.0.0 to reach it from another device.
+const HOST = process.env.HOST || '127.0.0.1';
 const ROOT = __dirname;
 
 console.log(`🔥 Starting Wonderful App dev server on http://localhost:${PORT}`);
@@ -174,6 +176,14 @@ const server = http.createServer((req, res) => {
   if (url === '/') url = '/index.html';
   if (url === '/test') url = '/src/js/test-app.html';
 
+  // Never serve repository internals from the dev server.
+  if (url.split('/').some((part) => part.startsWith('.')) ||
+      /^\/(node_modules|ios|scripts)(\/|$)/.test(url)) {
+    res.writeHead(403, { 'Content-Type': 'text/plain' });
+    res.end('Forbidden');
+    return;
+  }
+
   // prevent path traversal (compare relative paths so sibling directories
   // such as `wonderful-app-private` cannot pass a bare prefix check)
   const filePath = path.normalize(path.join(ROOT, url));
@@ -209,7 +219,7 @@ const server = http.createServer((req, res) => {
   });
 });
 
-server.listen(PORT, () => {
+server.listen(PORT, HOST, () => {
   console.log(`\n🚀 Wonderful App webapp running!`);
   console.log(`📱 Main app: http://localhost:${PORT}/`);
   console.log(`🔍 Test routes (for screenshots):`);
