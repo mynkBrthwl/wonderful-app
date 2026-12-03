@@ -175,10 +175,15 @@ check('writeValueWithoutResponse calls writeWithoutResponse',
 check('write options carry the device id', w && w[1].deviceId === 'dev-1');
 check('write options carry the service', w && w[1].service === BLE_SERVICE);
 check('write options carry the characteristic', w && w[1].characteristic === BLE_WRITE);
-check('write value is a DataView', w && w[1].value instanceof DataView);
-const readBytes = (call) => call
-  ? Array.from(new Uint8Array(call[1].value.buffer, call[1].value.byteOffset, call[1].value.byteLength)).join(',')
-  : 'none';
+check('write value is a native hex string', w && typeof w[1].value === 'string');
+const readBytes = (call) => {
+  if (!call) return 'none';
+  const value = call[1].value;
+  if (typeof value === 'string') {
+    return (value.match(/.{2}/g) || []).map((h) => parseInt(h, 16)).join(',');
+  }
+  return Array.from(new Uint8Array(value.buffer, value.byteOffset, value.byteLength)).join(',');
+};
 check('write bytes are intact', readBytes(w) === '1,2,3', readBytes(w));
 
 await writeChar.writeValueWithResponse(new Uint8Array([9]));
@@ -211,7 +216,7 @@ check('a per-characteristic notification listener is registered',
 notificationCb = FakeBleClient._listeners[notifyKey];
 check('notification listener is installed', typeof notificationCb === 'function');
 
-notificationCb({ value: new DataView(Uint8Array.from([88]).buffer) });
+notificationCb({ value: '58' });
 check('notification callback fires', received !== null);
 check('notification value is a DataView', received instanceof DataView);
 check('notification byte value correct', received && received.getUint8(0) === 88,

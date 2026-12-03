@@ -56,10 +56,10 @@ const BleBridge = {
     return nativePlugin().getServices({ deviceId });
   },
   async write(options) {
-    await nativePlugin().write(options);
+    await nativePlugin().write({ ...options, value: dataViewToHex(options.value) });
   },
   async writeWithoutResponse(options) {
-    await nativePlugin().writeWithoutResponse(options);
+    await nativePlugin().writeWithoutResponse({ ...options, value: dataViewToHex(options.value) });
   },
   async getConnectedDevices(options) {
     return nativePlugin().getConnectedDevices(options);
@@ -106,6 +106,27 @@ function sameUuid(a, b) {
 }
 
 /**
+ * The native plugin exchanges characteristic values as hex strings. Convert
+ * both ways so printer.js can keep working with DataViews.
+ */
+function hexToDataView(hex) {
+  const clean = String(hex).replace(/[^0-9a-f]/gi, '');
+  const bytes = new Uint8Array(clean.length >> 1);
+  for (let i = 0; i < bytes.length; i++) {
+    bytes[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  }
+  return new DataView(bytes.buffer);
+}
+
+function dataViewToHex(value) {
+  const view = toDataView(value);
+  const bytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+  let hex = '';
+  for (const byte of bytes) hex += byte.toString(16).padStart(2, '0');
+  return hex;
+}
+
+/**
  * The plugin accepts a DataView or a string as a write value. The printer
  * sends raw bytes, so they are handed over as a DataView.
  *
@@ -119,6 +140,7 @@ function toDataView(value) {
   if (ArrayBuffer.isView(value)) {
     return new DataView(value.buffer, value.byteOffset, value.byteLength);
   }
+  if (typeof value === 'string') return hexToDataView(value);
   if (Array.isArray(value)) {
     const bytes = Uint8Array.from(value);
     return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
