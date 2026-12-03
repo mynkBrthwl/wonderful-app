@@ -125,6 +125,19 @@ jobs:
           # Verify this is a real native app and not just the web bundle in a
           # wrapper: the binary must exist, the Capacitor runtime and both
           # plugins must be linked in, and the web assets must be bundled.
+          BLE_SYMBOLS=$(nm -gU "$APP_PATH/App" 2>/dev/null | grep -c 'BluetoothLe' || true)
+          SPEECH_SYMBOLS=$(nm -gU "$APP_PATH/App" 2>/dev/null | grep -c 'SpeechRecognition' || true)
+          CAP_SYMBOLS=$(nm -gU "$APP_PATH/App" 2>/dev/null | grep -c 'Capacitor' || true)
+          if [ "$CAP_SYMBOLS" -eq 0 ] || [ "$BLE_SYMBOLS" -eq 0 ] || [ "$SPEECH_SYMBOLS" -eq 0 ]; then
+            echo "::error::required native code missing (Capacitor=$CAP_SYMBOLS BLE=$BLE_SYMBOLS Speech=$SPEECH_SYMBOLS)"
+            exit 1
+          fi
+          for asset in src/js/app.js src/js/modes.js src/js/speech.js src/js/ble-capacitor.js; do
+            if [ ! -f "$APP_PATH/public/$asset" ]; then
+              echo "::error::web asset missing from bundle: $asset"
+              exit 1
+            fi
+          done
           {
             echo "### Build verification"
             echo
@@ -137,9 +150,9 @@ jobs:
             echo "- Microphone prompt: `$(/usr/libexec/PlistBuddy -c 'Print :NSMicrophoneUsageDescription' "$APP_PATH/Info.plist")`"
             echo "- Fullscreen: `$(/usr/libexec/PlistBuddy -c 'Print :UIRequiresFullScreen' "$APP_PATH/Info.plist")`"
             echo "- Status bar hidden: `$(/usr/libexec/PlistBuddy -c 'Print :UIStatusBarHidden' "$APP_PATH/Info.plist")`"
-            echo "- Capacitor runtime linked: $(nm -gU "$APP_PATH/App" 2>/dev/null | grep -c 'Capacitor' || true) symbols"
-            echo "- BLE plugin linked: $(nm -gU "$APP_PATH/App" 2>/dev/null | grep -c 'BluetoothLe' || true) symbols"
-            echo "- Speech plugin linked: $(nm -gU "$APP_PATH/App" 2>/dev/null | grep -c 'SpeechRecognition' || true) symbols"
+            echo "- Capacitor runtime linked: $CAP_SYMBOLS symbols"
+            echo "- BLE plugin linked: $BLE_SYMBOLS symbols"
+            echo "- Speech plugin linked: $SPEECH_SYMBOLS symbols"
             echo "- Web assets bundled: $(find "$APP_PATH/public" -type f | wc -l | tr -d ' ') files"
           } >> "$GITHUB_STEP_SUMMARY"
 
