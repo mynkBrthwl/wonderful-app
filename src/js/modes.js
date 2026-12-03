@@ -906,9 +906,9 @@ function voiceMode() {
           setListening(false);
         }
       });
+      setListening(true);
       try {
         await rec.start();
-        setListening(true);
       } catch (err) {
         out.textContent = err?.message || 'Voice input unavailable.';
         setListening(false);

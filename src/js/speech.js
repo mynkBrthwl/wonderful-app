@@ -81,8 +81,15 @@ function nativeRecognizer({ language, onResult, onEnd, onError }) {
     }
 
     await attachListeners();
-    await plugin.start({ language, partialResults: true, popup: false });
+    // Mark listening before start resolves: the native layer can emit a final
+    // result and a 'stopped' state while the start promise is still settling.
     started = true;
+    try {
+      await plugin.start({ language, partialResults: true, popup: false });
+    } catch (err) {
+      started = false;
+      throw err;
+    }
   }
 
   async function stop() {
