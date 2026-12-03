@@ -199,6 +199,21 @@ try {
     ? '✅ black screen never paints ink while drawing'
     : '❌ black screen still renders visible strokes');
 
+  // ── A Clear control for the output ─────────────────────────
+  //
+  // Every mode must offer a way to wipe its output, and the button has
+  // to be in the mode header next to Print.
+  const htmlSrc = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+  const clearButton = /id="mode-clear"[^>]*>\s*Clear\s*</.test(htmlSrc);
+  const clearHook = /\$\('#mode-clear'\)[\s\S]{0,900}?mode\.onClear/.test(appSrc);
+  // The black screen itself needs a way to wipe the prediction too: it
+  // shows nothing, so the only way out is a control on the surface.
+  const darkClear = swipeBody.includes('swipe-dark-clear') &&
+    swipeBody.includes('const clear = () =>');
+  console.log(clearButton && clearHook && darkClear
+    ? '✅ every mode offers a Clear button for the output'
+    : '❌ the output cannot be cleared');
+
   // The black screen has to hand the recognised text to the mode's own
   // print handler instead of the plain template print.
   const darkScreenTakesOverPrint = swipeBody.includes('if (print)') &&
@@ -218,6 +233,34 @@ try {
   console.log(coversSafeArea
     ? '✅ black screen covers the safe areas (no clock or status text)'
     : '❌ black screen leaves the safe areas visible');
+
+  // The bottom of the screen must be covered as well.  A fixed `height`
+  // (100vh) fought the negative bottom offset, so the home-indicator
+  // strip stayed uncovered: the layer has to be sized by its offsets
+  // with an automatic height, plus a dynamic-viewport minimum.
+  const darkCssFull = cssSrc.slice(darkStart, cssSrc.indexOf('.swipe-dark-canvas', darkStart));
+  const darkCoversBottom = !/^\s*height:\s*100vh/m.test(darkCssFull) &&
+    /^\s*height:\s*auto/m.test(darkCssFull) &&
+    /min-height:\s*100dvh/.test(darkCssFull);
+  // The canvas is measured from the layer, not from window.innerHeight
+  // (the small viewport on iOS).
+  const canvasFromLayer = modesSrc.includes('const rect = layer.getBoundingClientRect()');
+  console.log(darkCoversBottom && canvasFromLayer
+    ? '✅ black screen covers the bottom of the display too'
+    : '❌ black screen leaves the bottom of the display uncovered');
+
+  // The black screen must not restore a stale prediction: the mode's
+  // text is read when the screen opens, not cached when the toggle was
+  // built.
+  const toggleStart = modesSrc.indexOf('export function swipeToggle');
+  const toggleEnd = modesSrc.indexOf('function vibrate', toggleStart);
+  const toggleBody = toggleStart >= 0 && toggleEnd > toggleStart
+    ? modesSrc.slice(toggleStart, toggleEnd) : '';
+  const readsTextOnOpen = /const text = currentText\?\.\(\) \?\? ''/.test(toggleBody) &&
+    toggleBody.includes('initialText: text');
+  console.log(readsTextOnOpen
+    ? '✅ the black screen reads the current text when it opens'
+    : '❌ the black screen restores a stale prediction');
 
   // The iOS status bar must stay hidden app-wide.  The view-controller
   // switch overrides UIStatusBarHidden, so it has to be false.
@@ -584,6 +627,42 @@ try {
   console.log(routeOk ? '✅ transport routing splits BLE families from SPP'
     : '❌ transport routing is inconsistent');
 
+  // ── The vendor 10 FF commands must never reach an unknown printer ──
+  //
+  // The `10 FF xx` bytes (auto power-off, density, battery) are
+  // proprietary to the reference printer families.  On any other printer
+  // they are read as a shutdown command and the printer switches itself
+  // off the moment it is connected — which is what happened to the
+  // Seznik Nexa Pocket.
+  const vendorGateOk = typeof p.isVendorCommandPrinter === 'function' &&
+    p.isVendorCommandPrinter('SEZNIK NEXA POCKET') === false &&
+    p.isVendorCommandPrinter('Seznik Nexa') === false &&
+    p.isVendorCommandPrinter('MXW') === false &&
+    p.isVendorCommandPrinter('A80') === true &&
+    p.isVendorCommandPrinter('L2') === true;
+  console.log(vendorGateOk
+    ? '✅ the 10 FF control commands are gated on the printer name'
+    : '❌ the 10 FF commands may be sent to a printer that reads them as a shutdown');
+
+  // The gate must be the NAME only — the ff00 service UUID is shared by
+  // many unrelated printers and proves nothing.
+  const vendorSrc = await (await import('node:fs/promises')).readFile('./src/js/printer.js', 'utf8');
+  const nameOnlyGate = /this\.isVendorPrinter = isVendorCommandPrinter\(this\.deviceName\)/.test(vendorSrc) &&
+    !/isVendorPrinter\s*=\s*hasVendorService/.test(vendorSrc);
+  console.log(nameOnlyGate
+    ? '✅ the vendor gate ignores the shared ff00 service UUID'
+    : '❌ the vendor gate still trusts the ff00 service UUID');
+
+  // The auto power-off timer must never be written on connect: writing
+  // it is what powered the printer off.
+  const noAutoShutOnConnect =
+    !/this\.send\(setShutTime\(this\.autoShutMinutes\)\)/.test(
+      vendorSrc.slice(vendorSrc.indexOf('_afterConnect()'), vendorSrc.indexOf('_afterConnect()') + 1400)) ||
+    /autoShutMinutes > 0/.test(vendorSrc);
+  console.log(noAutoShutOnConnect
+    ? '✅ the auto power-off timer is not written on connect'
+    : '❌ the app still writes the auto power-off timer on connect');
+
   const svc = new p.PrinterService();
   const shutOk = svc.autoShutMinutes === 0 && svc.remembered === null;
   console.log(shutOk ? '✅ PrinterService starts disconnected with clean state'
@@ -598,6 +677,35 @@ try {
   console.log(charsApiOk
     ? '✅ BLE discovery uses getCharacteristics() (Android-safe)'
     : '❌ BLE discovery iterates service.characteristics (throws on Android)');
+
+  // ── The native iOS scan must not be service-filtered ───────
+  //
+  // CoreBluetooth's scanForPeripherals(withServices:) only reports
+  // peripherals that advertise the given service.  Filtering by ff00 hid
+  // every printer on a different service UUID, so "Scan for printers"
+  // came up empty and the Seznik Nexa Pocket was never listed.
+  const bleSrc = await (await import('node:fs/promises')).readFile('./src/js/ble-capacitor.js', 'utf8');
+  const reqMatch = bleSrc.match(/async requestDevice\(options = \{\}\) \{([\s\S]*?)\n  \},/);
+  const reqBody = reqMatch ? reqMatch[1] : '';
+  const noServiceFilter = !/request\.services\s*=/.test(reqBody);
+  const listMode = /request\.displayMode\s*=\s*'list'/.test(reqBody);
+  console.log(noServiceFilter && listMode
+    ? '✅ the native scan shows every nearby device (no service filter)'
+    : '❌ the native scan is still filtered by service');
+
+  // The GATT tree is only complete after an explicit discovery on iOS.
+  const discovers = bleSrc.includes('discoverServices') &&
+    bleSrc.includes('await client.discoverServices');
+  console.log(discovers
+    ? '✅ the native build discovers the GATT tree before reading it'
+    : '❌ the native build reads the GATT tree without discovering it');
+
+  // CoreBluetooth reports 16-bit UUIDs short ("ff02"), so the write
+  // characteristic must be matched in both forms.
+  const shortUuidOk = printerSrc.includes("'ff02'") && printerSrc.includes("'0000ff02'");
+  console.log(shortUuidOk
+    ? '✅ the write characteristic is matched in short and long UUID form'
+    : '❌ the write characteristic is only matched in the long UUID form');
 } catch (e) {
   console.log('❌ Printer connectivity test failed:', e.message);
 }

@@ -129,16 +129,18 @@ function imageMode() {
     im.src = dataUrl;
   }
 
+  const clearImage = () => {
+    dataUrl = null;
+    input.value = '';
+    preview.replaceChildren();
+    ctx.setValues([]);
+  };
+
   wrap.append(
     h('p', { class: 'hint' }, 'Choose a photo or artwork to print directly.'),
     input, preview,
     h('div', { class: 'toolbar' },
-      h('button', { class: 'tool', onclick: () => {
-        dataUrl = null;
-        input.value = '';
-        preview.replaceChildren();
-        ctx.setValues([]);
-      } }, 'Clear image')
+      h('button', { class: 'tool', onclick: clearImage }, 'Clear image')
     )
   );
   return { title: 'Image Print', body: wrap, onAction: () => {
@@ -157,7 +159,7 @@ function imageMode() {
     } else {
       ctx.toast('No image selected');
     }
-  } };
+  }, onClear: clearImage };
 }
 
 /* ═══ 2. Observing ═════════════════════════════════════════ */
@@ -213,6 +215,15 @@ function observingMode() {
     if (dataUrl) { printCanvasFrom(preview); return; }
     ctx.setValues([field.value]);
     printCurrent();
+  }, onClear: () => {
+    // Clearing drops the prediction *and* the photo, so nothing stale is
+    // left behind for the next print.
+    field.value = '';
+    field.dispatchEvent(new Event('input'));
+    dataUrl = '';
+    input.value = '';
+    preview.replaceChildren();
+    ctx.setValues([]);
   } };
 }
 
@@ -232,7 +243,14 @@ function notesMode() {
   return attachSwipeToggle({
     title: 'Notes Mode',
     body: wrap,
-    onAction: () => { ctx.setValues(field.value.split('\n').filter(s => s.trim())); printCurrent(); }
+    onAction: () => { ctx.setValues(field.value.split('\n').filter(s => s.trim())); printCurrent(); },
+    // Clearing wipes the field *and* the template values, so the black
+    // screen does not bring the old prediction back.
+    onClear: () => {
+      field.value = '';
+      field.dispatchEvent(new Event('input'));
+      ctx.setValues([]);
+    }
   }, 'notes', () => field.value, (text) => {
     field.value = text;
     field.dispatchEvent(new Event('input'));
@@ -263,16 +281,25 @@ function drawMode() {
   pad.addEventListener('touchstart', start, { passive: false });
   pad.addEventListener('touchmove', move, { passive: false });
 
+  const clearPad = () => {
+    ctx2.fillStyle = '#fff';
+    ctx2.fillRect(0, 0, pad.width, pad.height);
+    ctx2.strokeStyle = '#111';
+    ctx2.lineWidth = 5;
+    ctx2.globalAlpha = 1;
+  };
+
   const actions = h('div', { class: 'toolbar' },
-    h('button', { class: 'tool', onclick: () => { ctx2.fillStyle = '#fff'; ctx2.fillRect(0, 0, pad.width, pad.height); } }, 'Clear'),
-    h('button', { class: 'tool', onclick: () => { ctx2.fillStyle = '#fff'; ctx2.fillRect(0, 0, pad.width, pad.height); ctx2.strokeStyle = '#111'; ctx2.lineWidth = 5; } }, 'Reset pen'),
+    h('button', { class: 'tool', onclick: clearPad }, 'Clear'),
+    h('button', { class: 'tool', onclick: () => { clearPad(); } }, 'Reset pen'),
     h('button', { class: 'tool', onclick: () => { ctx2.globalAlpha = 0.5; ctx2.strokeStyle = '#111'; } }, 'Pencil')
   );
   wrap.append(h('p', { class: 'hint' }, 'Sketch a prediction and print it.'), pad, actions);
   return {
     title: 'Draw Mode',
     body: wrap,
-    onAction: () => printCanvasEl(pad)
+    onAction: () => printCanvasEl(pad),
+    onClear: () => { clearPad(); ctx.setValues([]); }
   };
 }
 
@@ -357,7 +384,6 @@ export function swipeToggle(modeId, { currentText, onText, print, hint } = {}) {
   };
 
   let enabled = settings[key] !== false;
-  let text = currentText?.() ?? '';
   let darkCleanup = null;
   let disposed = false;
 
@@ -370,12 +396,16 @@ export function swipeToggle(modeId, { currentText, onText, print, hint } = {}) {
 
   const enterDark = () => {
     if (disposed || darkCleanup) return;
+    // The mode owns the text, so it is read *now* rather than cached.
+    // Caching it meant that clearing the field (typing, or the Clear
+    // button) left the old value on the black screen the next time it
+    // was opened.
+    const text = currentText?.() ?? '';
     darkCleanup = mountSwipeDarkScreen({
       initialText: text,
       delaySeconds,
       print,
       onText: (next) => {
-        text = next;
         onText?.(next);
       },
       onPrinted: () => { /* the mode's own text already holds the value */ },
@@ -488,8 +518,14 @@ export function mountSwipeDarkScreen({
   };
 
   const resize = () => {
-    width = Math.max(1, window.innerWidth || document.documentElement.clientWidth || 1);
-    height = Math.max(1, window.innerHeight || document.documentElement.clientHeight || 1);
+    // The black layer is sized by CSS to the full layout viewport plus the
+    // safe-area insets, so the canvas is measured from the layer itself
+    // rather than from window.innerHeight.  window.innerHeight is the
+    // *small* viewport on iOS, which left the bottom of the screen (the
+    // home-indicator strip) uncovered.
+    const rect = layer.getBoundingClientRect();
+    width = Math.max(1, Math.round(rect.width) || window.innerWidth || 1);
+    height = Math.max(1, Math.round(rect.height) || window.innerHeight || 1);
     dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
     canvas.width = Math.round(width * dpr);
     canvas.height = Math.round(height * dpr);
@@ -571,6 +607,18 @@ export function mountSwipeDarkScreen({
     paint();
     vibrate(14);
     if (text.trim()) schedulePrint();
+  };
+
+  /** Empties the prediction and cancels any pending auto-print. */
+  const clear = () => {
+    cancelPrint();
+    cancelRecognition();
+    text = '';
+    strokes = [];
+    active = null;
+    paint();
+    onText?.('');
+    vibrate(14);
   };
 
   const release = () => {
@@ -760,6 +808,9 @@ export function mountSwipeDarkScreen({
     } else if (e.key === 'Backspace') {
       e.preventDefault();
       undo();
+    } else if (e.key === 'Delete') {
+      e.preventDefault();
+      clear();
     } else if (e.key === 'Enter') {
       e.preventDefault();
       cancelPrint();
@@ -778,6 +829,17 @@ export function mountSwipeDarkScreen({
   hintTimer = setTimeout(() => { hint.style.opacity = '0'; }, 2000);
   resize();
 
+  // A clear control in the corner of the black screen: it is the only way
+  // to wipe a prediction without leaving the black screen, because the
+  // screen shows nothing at all.
+  const clearBtn = h('button', {
+    class: 'swipe-dark-clear',
+    type: 'button',
+    'aria-label': 'Clear',
+    onclick: (e) => { e.stopPropagation(); clear(); }
+  }, 'Clear');
+  layer.append(clearBtn);
+
   return release;
 }
 
@@ -790,7 +852,12 @@ function keyboardMode() {
     h('p', { class: 'hint' }, 'Type discreetly. A paired Bluetooth keyboard works the same way.'),
     field
   );
-  return { title: 'Keyboard Mode', body: wrap, onAction: () => { ctx.setValues([field.value]); printCurrent(); } };
+  return {
+    title: 'Keyboard Mode',
+    body: wrap,
+    onAction: () => { ctx.setValues([field.value]); printCurrent(); },
+    onClear: () => { field.value = ''; ctx.setValues([]); }
+  };
 }
 
 /* ═══ 7. Swami ═════════════════════════════════════════════ */
@@ -811,7 +878,12 @@ function swamiMode() {
     }, k));
   }
   wrap.append(h('p', { class: 'hint' }, 'The digital nail writer — enter secretly, then confirm.'), out, grid);
-  return { title: 'Swami Mode', body: wrap, onAction: () => { ctx.setValues([out.textContent.trim()]); printCurrent(); } };
+  return {
+    title: 'Swami Mode',
+    body: wrap,
+    onAction: () => { ctx.setValues([out.textContent.trim()]); printCurrent(); },
+    onClear: () => { out.textContent = ''; ctx.setValues([]); }
+  };
 }
 
 /* ═══ 8. API ═══════════════════════════════════════════════ */
@@ -974,6 +1046,11 @@ function apiMode() {
     title: 'API Mode',
     body: wrap,
     onAction: () => printCurrent(),
+    onClear: () => {
+      lastVal.textContent = '—';
+      log.textContent = 'Waiting for input…';
+      ctx.setValues([]);
+    },
     cleanup: () => {
       closed = true;
       clearInterval(timer);
@@ -1035,6 +1112,7 @@ function voiceMode() {
     title: 'Voice Mode',
     body: wrap,
     onAction: () => { if (out.textContent) { ctx.setValues([out.textContent]); printCurrent(); } },
+    onClear: () => { out.textContent = ''; ctx.setValues([]); },
     cleanup: () => { rec?.destroy(); }
   };
 }
@@ -1084,6 +1162,9 @@ function eyesMode() {
   return attachSwipeToggle({
     title: 'Eyes Mode', body: wrap,
     onAction: () => { if (out.textContent) { ctx.setValues([out.textContent]); printCurrent(); } },
+    // Clearing drops the recognised text so the black screen does not
+    // restore it the next time it is opened.
+    onClear: () => { out.textContent = ''; ctx.setValues([]); },
     cleanup: () => { cancelAnimationFrame(raf); stream?.getTracks().forEach(t => t.stop()); }
   }, 'eyes', () => out.textContent, (text) => {
     out.textContent = text;
@@ -1157,7 +1238,14 @@ function magicMode() {
   return attachSwipeToggle({
     title: 'Magic Square',
     body: wrap,
-    onAction: () => printMagic(field.value)
+    onAction: () => printMagic(field.value),
+    // Clearing wipes the total, so the black screen starts empty.
+    onClear: () => {
+      field.value = '';
+      field.dispatchEvent(new Event('input'));
+      preview.replaceChildren();
+      note.textContent = `Enter a total of ${MAGIC_MIN} or more.`;
+    }
   }, 'magic',
     () => field.value,
     (text) => {
@@ -1237,7 +1325,14 @@ function clockMode() {
   return attachSwipeToggle({
     title: 'Clock',
     body: wrap,
-    onAction: () => printClock(field.value)
+    onAction: () => printClock(field.value),
+    // Clearing wipes the time, so the black screen starts empty.
+    onClear: () => {
+      field.value = '';
+      field.dispatchEvent(new Event('input'));
+      preview.replaceChildren();
+      note.textContent = 'Enter a time such as 9:30 or 2130.';
+    }
   }, 'clock',
     () => field.value,
     (text) => {

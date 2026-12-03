@@ -46,8 +46,7 @@ const FakeBleClient = {
     return {
       services: [{
         uuid: BLE_SERVICE,
-        characteristics: [
-          {
+        characteristics: [          {
             uuid: BLE_WRITE,
             properties: {
               broadcast: false, read: false, write: true, writeWithoutResponse: true,
@@ -69,6 +68,9 @@ const FakeBleClient = {
   },
   async startNotifications(opts) {
     calls.push(['startNotifications', opts]);
+  },
+  async discoverServices(opts) {
+    calls.push(['discoverServices', opts]);
   },
   async stopNotifications(opts) { calls.push(['stopNotifications', opts]); },
   async write(opts) {
@@ -140,8 +142,15 @@ check('device id preserved', device.id === 'dev-1');
 check('device name preserved', device.name === 'A50-printer');
 
 const reqCall = calls.find((c) => c[0] === 'requestDevice');
-check('native request carries the service filter',
-  JSON.stringify(reqCall[1].services || []).includes('ff00'),
+// The native scan must NOT be filtered by service: CoreBluetooth's
+// scanForPeripherals(withServices:) only reports peripherals that
+// advertise that service, so a printer on a different service UUID
+// (such as the Seznik Nexa Pocket) would never appear in the list.
+check('native request carries no service filter',
+  !reqCall[1].services,
+  JSON.stringify(reqCall[1]));
+check('native request uses the device list mode',
+  reqCall[1].displayMode === 'list',
   JSON.stringify(reqCall[1]));
 check('native request carries the name prefix', reqCall[1].namePrefix === 'A50');
 
@@ -151,6 +160,15 @@ check('gatt.connect returns a server', !!server);
 const getServicesCall = calls.find((c) => c[0] === 'getServices');
 check('getServices uses the object form',
   getServicesCall && getServicesCall[1] === 'dev-1', JSON.stringify(getServicesCall));
+
+// On iOS the GATT tree is only populated after an explicit service
+// discovery, so the polyfill has to ask for it before reading the tree.
+const discoverCall = calls.find((c) => c[0] === 'discoverServices');
+check('services are discovered before they are read',
+  !!discoverCall &&
+  calls.findIndex((c) => c[0] === 'discoverServices') <
+  calls.findIndex((c) => c[0] === 'getServices'),
+  JSON.stringify(calls.map((c) => c[0])));
 
 const service = await server.getPrimaryService(BLE_SERVICE);
 check('getPrimaryService resolves the ff00 service', service.uuid === BLE_SERVICE);
@@ -240,6 +258,13 @@ check('disconnect event reaches the device listener', disconnected === true);
 
 const devices = await bt.getDevices();
 check('getDevices returns the known device', devices.length === 1 && devices[0].id === 'dev-1');
+
+// A printer on a service UUID other than ff00 would be missed by a
+// service-filtered query, so the unfiltered query has to be made too.
+const connectedCalls = calls.filter((c) => c[0] === 'getConnectedDevices');
+check('getDevices also queries without a service list',
+  connectedCalls.some((c) => Array.isArray(c[1].services) && c[1].services.length === 0),
+  JSON.stringify(connectedCalls.map((c) => c[1])));
 
 /* ── UUID matching across short/long forms ───────────────────── */
 

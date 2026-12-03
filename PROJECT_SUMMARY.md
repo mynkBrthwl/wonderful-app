@@ -48,10 +48,16 @@ summary; it intentionally does not claim exact native parity.
 
 ### Printing and quality
 - ESC/POS raster and TSPL framing
-- Web Bluetooth BLE transport (`ff00` service, `ff02` write, `ff01`/`ff03`
-  notify) and Web Serial bridge for classic SPP printers
+- Web Bluetooth BLE transport (the write characteristic is found by its
+  properties, so a printer on any service UUID works) and Web Serial bridge
+  for classic SPP printers
+- Native iOS scan is not service-filtered, so printers on a non-`ff00` service
+  (such as the Seznik Nexa Pocket) appear in the device list
+- The proprietary `10 FF` control commands are gated on the printer *name*:
+  on an unknown printer they are read as a shutdown and the printer turns
+  itself off
 - Battery query, vendor self-test, auto-shutdown sync, reconnect of the last
-  BLE printer
+  BLE printer (vendor families only)
 - Gamma-corrected serpentine Floyd–Steinberg dithering for 1-bit thermal output
 
 ### Development and tests

@@ -55,6 +55,18 @@ const BleBridge = {
   async getServices({ deviceId }) {
     return nativePlugin().getServices({ deviceId });
   },
+  /**
+   * Triggers CoreBluetooth's service discovery.
+   *
+   * This is REQUIRED on iOS: `peripheral.services` stays empty after
+   * `connect()` until `discoverServices(nil)` has run.  Without it the
+   * whole GATT tree comes back empty and the app finds no writable
+   * characteristic at all — the printer appears to connect but never
+   * prints.
+   */
+  async discoverServices({ deviceId, timeout = 10 }) {
+    return nativePlugin().discoverServices({ deviceId, timeout });
+  },
   async write(options) {
     await nativePlugin().write({ ...options, value: dataViewToHex(options.value) });
   },
@@ -251,7 +263,23 @@ class NativeService {
   async getCharacteristics() {
     // The plugin returns the full GATT tree from getServices(); each service
     // already carries its characteristics.
-    const list = this._raw.characteristics || [];
+    let list = this._raw.characteristics || [];
+    // If the tree came back without characteristics (the service was
+    // discovered but its characteristics were not yet), ask the native
+    // layer to finish the discovery and read the tree again.
+    if (!list.length) {
+      try {
+        const client = await loadBleClient();
+        await client.discoverServices({ deviceId: this.deviceId });
+        const result = await client.getServices({ deviceId: this.deviceId });
+        const found = (result?.services || [])
+          .find((s) => sameUuid(s.uuid, this.uuid));
+        if (found) {
+          this._raw = found;
+          list = found.characteristics || [];
+        }
+      } catch (_) {}
+    }
     return list.map((c) => new NativeCharacteristic(this.deviceId, this.uuid, c));
   }
 
@@ -284,6 +312,13 @@ class NativeBluetoothDevice {
 
   async _server() {
     const client = await loadBleClient();
+    // On iOS the GATT tree is only populated after an explicit service
+    // discovery.  Without this step `getServices` can come back empty
+    // and no writable characteristic is found, so the printer connects
+    // but never receives a byte.
+    try {
+      await client.discoverServices({ deviceId: this.id });
+    } catch (_) {}
     const result = await client.getServices({ deviceId: this.id });
     const services = result?.services || [];
     const serviceObjects = services.map((s) => new NativeService(this.id, s));
@@ -329,36 +364,48 @@ const bluetoothPolyfill = {
     await client.initialize();
 
     // Web Bluetooth filters accept either service UUIDs or a name prefix.
-    // The native chooser filters by service list and a single name prefix,
-    // so the widest set of names is requested and filtered in JS afterwards.
     const filters = options.filters || [];
-    const services = [];
     const namePrefixes = [];
     for (const f of filters) {
-      if (f.services) {
-        for (const s of f.services) {
-          if (s && !services.some((x) => sameUuid(x, s))) services.push(s);
-        }
-      }
       if (f.namePrefix) namePrefixes.push(f.namePrefix);
     }
 
+    /*
+     * The native scan is the critical part.
+     *
+     * CoreBluetooth's `scanForPeripherals(withServices:)` only reports
+     * peripherals that *advertise* the given service.  The app asks for
+     * the ff00 printer profile, so any printer that uses a different
+     * service UUID — such as the Seznik Nexa Pocket — never shows up in
+     * the chooser at all.  That is why "Scan for printers" came up empty.
+     *
+     * The scan is therefore run *without* a service filter, so every
+     * nearby peripheral is offered, and the name/service matching is
+     * done afterwards in JavaScript.  The native picker shows the
+     * device list itself, so the user can pick the printer they see.
+     */
     const request = {};
-    if (services.length) request.services = services;
-    // The native chooser honours a single name prefix. With several families
-    // requested, filter by service instead and validate the pick below.
+    // A single name prefix is honoured natively and keeps the list short.
     if (!options.acceptAllDevices && namePrefixes.length === 1) {
       request.namePrefix = namePrefixes[0];
     }
+    // `displayMode: 'list'` shows the native device list rather than an
+    // alert, which is what lets the user pick from several peripherals.
+    request.displayMode = 'list';
 
     const device = await client.requestDevice(request);
     if (!device?.deviceId) throw new Error('No Bluetooth device selected');
 
-    // If several name prefixes are wanted, the native chooser only honours one.
-    // Accept the picked device when it matches any requested prefix.
-    if (namePrefixes.length && device.name &&
-        !namePrefixes.some((p) => device.name.startsWith(p))) {
-      throw new Error(`"${device.name}" does not match this printer type`);
+    // If several name prefixes were wanted, the native chooser only
+    // honours one, so the pick is validated here.  A device that does
+    // not match any known family is still accepted: printers are rarely
+    // named after the reference families.
+    const name = device.name || '';
+    if (namePrefixes.length && name &&
+        !namePrefixes.some((p) => name.toUpperCase().startsWith(p.toUpperCase()))) {
+      // Not one of the reference families — allow it, but make sure the
+      // caller knows it is treated as a standard ESC/POS printer.
+      device.isStandardPrinter = true;
     }
 
     const btDevice = new NativeBluetoothDevice(device.deviceId, device.name);
@@ -369,22 +416,30 @@ const bluetoothPolyfill = {
   async getDevices() {
     const client = await loadBleClient();
     await client.initialize();
-    try {
-      // iOS only returns peripherals that advertise a requested service, so
-      // ask for the printer profile rather than an empty filter.
-      const result = await client.getConnectedDevices({
-        services: ['0000ff00-0000-1000-8000-00805f9b34fb']
-      });
-      const devices = result?.devices || [];
-      return devices.map((d) => {
-        if (!knownDevices.has(d.deviceId)) {
-          knownDevices.set(d.deviceId, new NativeBluetoothDevice(d.deviceId, d.name));
+    const devices = [];
+    // Ask for the ff00 profile first, then for peripherals with no
+    // service filter.  iOS only reports peripherals that advertise the
+    // requested services, so a printer on a different service UUID (such
+    // as the Seznik Nexa Pocket) would be missed by the first query.
+    // The second query has no service list and therefore returns every
+    // peripheral the system already knows about.
+    for (const services of [
+      ['0000ff00-0000-1000-8000-00805f9b34fb'],
+      []
+    ]) {
+      try {
+        const result = await client.getConnectedDevices({ services });
+        for (const d of result?.devices || []) {
+          if (!devices.some((x) => x.deviceId === d.deviceId)) devices.push(d);
         }
-        return knownDevices.get(d.deviceId);
-      });
-    } catch (_) {
-      return [];
+      } catch (_) {}
     }
+    return devices.map((d) => {
+      if (!knownDevices.has(d.deviceId)) {
+        knownDevices.set(d.deviceId, new NativeBluetoothDevice(d.deviceId, d.name));
+      }
+      return knownDevices.get(d.deviceId);
+    });
   },
 
   async forgetDevice(deviceId) {

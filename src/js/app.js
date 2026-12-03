@@ -19,7 +19,7 @@ import { mountHandCapture } from './hand-capture.js';
 /* In the native build, install the Web Bluetooth polyfill BEFORE printer.js
    is used. The import is static so it is evaluated first, and the polyfill
    overrides navigator.bluetooth before any scan can happen. */
-import { installBluetoothPolyfill } from './ble-capacitor.js';
+import { installBluetoothPolyfill, isNativeApp } from './ble-capacitor.js';
 
 if (window.Capacitor) {
   installBluetoothPolyfill();
@@ -589,15 +589,28 @@ function buildSettings() {
     )
   );
 
-  const shutdownRow = h('div', { class: 'set-row tappable', onclick: () => choose('Auto shutdown', ['Never', '5', '10', '20', '30', '60'], s.autoShutMin === 0 ? 'Never' : String(s.autoShutMin), v => {
+  // The auto-shutdown timer is a proprietary `10 FF` command.  It is
+  // only understood by the reference printer families, and other
+  // printers read those bytes as a shutdown — so the setting is shown
+  // as unavailable unless a known vendor printer is connected.
+  const vendorOnly = printer.connected && !printer.isVendorPrinter;
+  const shutdownRow = h('div', {
+    class: 'set-row' + (vendorOnly ? '' : ' tappable'),
+    onclick: vendorOnly ? null : () => choose('Auto shutdown', ['Never', '5', '10', '20', '30', '60'], s.autoShutMin === 0 ? 'Never' : String(s.autoShutMin), v => {
       s.autoShutMin = v === 'Never' ? 0 : +v;
       printer.autoShutMinutes = s.autoShutMin;
       persistSettings();
       if (printer.connected) printer.setShutTime(s.autoShutMin);
       buildSettings();
-    }) },
-    h('div', { class: 'grow' }, h('div', { class: 'name' }, 'Auto shutdown')),
-    h('div', { class: 'val' }, s.autoShutMin === 0 ? 'Never' : `${s.autoShutMin} min`)
+    })
+  },
+    h('div', { class: 'grow' },
+      h('div', { class: 'name' }, 'Auto shutdown'),
+      vendorOnly
+        ? h('div', { class: 'hint', style: 'margin:2px 0 0' },
+          'Not available for this printer — the command is vendor-specific.')
+        : null),
+    h('div', { class: 'val' }, vendorOnly ? '—' : (s.autoShutMin === 0 ? 'Never' : `${s.autoShutMin} min`))
   );
 
   const apiRow = navRow(
@@ -691,6 +704,30 @@ function openAbout() {
 
 function openIosPrintingGuide() {
   const step = (n, text) => h('p', { class: 'hint' }, `${n}. ${text}`);
+  // In the native app there is nothing to set up: CoreBluetooth is used
+  // directly.  The Bluefy steps only apply to the web build.
+  if (isNativeApp()) {
+    modal({
+      title: 'Printing on iPhone / iPad',
+      body: h('div', {},
+        h('p', {},
+          'This is the native app, so it talks to the printer over CoreBluetooth ' +
+          'directly — no browser needed.'),
+        step(1, 'Switch the printer on and make sure it is in BLE mode.'),
+        step(2, 'Tap the printer icon on Home to open the Printer screen.'),
+        step(3, 'Tap “Scan for printers”. Every nearby Bluetooth device is listed — ' +
+          'pick your printer, whatever name it shows.'),
+        step(4, 'The printer is connected and remembered. Open a mode and print.'),
+        h('p', { class: 'hint' },
+          'If the printer switches itself off as soon as it connects, tell us the ' +
+          'exact name it advertises — some printers react badly to the vendor ' +
+          'control commands, and the app can skip them.')
+      ),
+      confirmText: null,
+      cancelText: 'Close'
+    });
+    return;
+  }
   modal({
     title: 'Printing on iPhone / iPad',
     body: h('div', {},
@@ -793,11 +830,13 @@ function openGuide() {
       section('Printing',
         'Pick the print width in dots (384/576/640), ESC/POS for receipt printers or TSPL for ' +
         'labels, print darkness (Light/Medium/Dark), and auto-shutdown. BLE printers use the ' +
-        'native CoreBluetooth stack in the iOS app, or Web Bluetooth in a browser. Safari on ' +
-        'iPhone/iPad does not expose Web Bluetooth, so use the native app (or the free Bluefy ' +
-        'browser) there. Classic SPP printers need a USB/serial bridge. The 1-bit output is ' +
-        'produced with gamma-corrected Floyd–Steinberg dithering so thin handwriting survives ' +
-        'on thermal paper.'),
+        'native CoreBluetooth stack in the iOS app, or Web Bluetooth in a browser. In the native ' +
+        'app, Scan for printers lists every nearby Bluetooth device — any BLE thermal printer ' +
+        'works, whatever name it advertises. Safari on iPhone/iPad does not expose Web ' +
+        'Bluetooth, so use the native app (or the free Bluefy browser) there. Classic SPP ' +
+        'printers need a USB/serial bridge. The 1-bit output is produced with ' +
+        'gamma-corrected Floyd–Steinberg dithering so thin handwriting survives on thermal ' +
+        'paper.'),
       section('Browser limitations',
         'Multi-printer fan-out, playlist auto-advance and the native multi-box template designer ' +
         'are not implemented. In the native iOS app, Voice uses on-device speech recognition and ' +
@@ -1137,8 +1176,30 @@ function openMode(modeId) {
   action.textContent = 'Print';
   action.onclick = () => mode.onAction?.();
 
+  // Clear wipes the output.  A mode that owns its own text (Notes,
+  // Keyboard, Swami, Magic Square, Clock, Eyes) clears it through its own
+  // hook; the others fall back to emptying the template values.
+  const clearBtn = $('#mode-clear');
+  clearBtn.hidden = !(mode.onClear || mode.onAction);
+  clearBtn.onclick = () => {
+    if (mode.onClear) {
+      mode.onClear();
+    } else {
+      state.values = [];
+      ctxSetValues([]);
+      updatePreview();
+    }
+    toast('Cleared');
+  };
+
   state.modeCleanup = mode.cleanup || null;
   show('mode');
+  updatePreview();
+}
+
+/** Empties the template values and refreshes the preview. */
+function ctxSetValues(values) {
+  state.values = values;
   updatePreview();
 }
 
@@ -1231,13 +1292,23 @@ function refreshPrinterList() {
   };
 
   if (printer.connected) {
-    addRow('Printer battery',
-      printer.batteryPercent >= 0 ? `${printer.batteryPercent}%` : 'Querying…',
-      () => printer.queryBattery(),
-      h('span', { class: 'val' }, printer.batteryPercent >= 0 ? `${printer.batteryPercent}%` : '—'));
-    addRow('Auto power off', shutLabel(state.settings.autoShutMin), pickAutoShut,
-      h('span', { class: 'val' }, 'Set'));
-    addRow('Print self test', 'Vendor test page', () => printer.selfTest());
+    // The battery, auto-power-off and self-test rows use the proprietary
+    // `10 FF` control protocol.  A printer that does not speak it (most
+    // of them — the Seznik Nexa Pocket among others) would read those
+    // bytes as a shutdown command, so the rows are only offered when the
+    // printer is known to understand them.
+    if (printer.isVendorPrinter) {
+      addRow('Printer battery',
+        printer.batteryPercent >= 0 ? `${printer.batteryPercent}%` : 'Querying…',
+        () => printer.queryBattery(),
+        h('span', { class: 'val' }, printer.batteryPercent >= 0 ? `${printer.batteryPercent}%` : '—'));
+      addRow('Auto power off', shutLabel(state.settings.autoShutMin), pickAutoShut,
+        h('span', { class: 'val' }, 'Set'));
+      addRow('Print self test', 'Vendor test page', () => printer.selfTest());
+    } else {
+      addRow('Printer', printer.deviceName,
+        'Standard ESC/POS — vendor controls are not available for this printer');
+    }
     addRow('Disconnect', printer.deviceName, () => printer.disconnect());
   } else {
     const rem = printer.remembered;
@@ -1248,15 +1319,27 @@ function refreshPrinterList() {
         h('span', { class: 'val' }, 'Reconnect'));
     }
     if (hasWebBluetooth()) {
-      addRow('Scan for printers', 'Bluetooth LE · service ff00', async () => {
-        try { await printer.connectBle(); } catch (err) { toast(err.message); }
-      }, h('span', { class: 'val' }, 'BLE'));
-      addRow('Show all Bluetooth devices', 'Use this if your printer is not listed above', async () => {
-        try { await printer.connectBle({ acceptAll: true }); } catch (err) { toast(err.message); }
-      }, h('span', { class: 'val' }, 'All'));
+      // On the native iOS build the scan is NOT service-filtered: iOS
+      // only reports peripherals that advertise the requested service, so
+      // filtering by ff00 hid every printer that uses a different service
+      // UUID (such as the Seznik Nexa Pocket).  The native picker shows
+      // every nearby device instead.
+      const native = isNativeApp();
+      addRow('Scan for printers',
+        native ? 'Bluetooth LE · all nearby devices' : 'Bluetooth LE · service ff00',
+        async () => {
+          try { await printer.connectBle(); } catch (err) { toast(err.message); }
+        }, h('span', { class: 'val' }, 'BLE'));
+      if (!native) {
+        addRow('Show all Bluetooth devices', 'Use this if your printer is not listed above', async () => {
+          try { await printer.connectBle({ acceptAll: true }); } catch (err) { toast(err.message); }
+        }, h('span', { class: 'val' }, 'All'));
+      }
     } else {
       addRow('Bluetooth printing unavailable',
-        isIosDevice() ? 'Open this page in Bluefy to print' : 'This browser has no Web Bluetooth',
+        isNativeApp()
+          ? 'Bluetooth is not available on this device'
+          : isIosDevice() ? 'Open this page in Bluefy to print' : 'This browser has no Web Bluetooth',
         openIosPrintingGuide,
         h('span', { class: 'val' }, 'Help'));
     }
@@ -1272,9 +1355,12 @@ function refreshPrinterList() {
           : 'This browser does not expose Web Bluetooth. Use Chrome or Edge on desktop, or Bluefy on iPhone/iPad.'));
     } else {
       list.append(h('div', { class: 'printer-hint' },
-        'Tap a device to connect · L2 / L3 / L11 / A80 style printers. ',
-        'Classic-Bluetooth-only printers need a USB or serial bridge — Safari does ' +
-        'not expose SPP.'));
+        isNativeApp()
+          ? 'Tap “Scan for printers” and pick your printer from the list of nearby devices. ' +
+            'Any Bluetooth LE thermal printer works, whatever name it advertises.'
+          : 'Tap a device to connect · L2 / L3 / L11 / A80 style printers. ' +
+            'Classic-Bluetooth-only printers need a USB or serial bridge — Safari does ' +
+            'not expose SPP.'));
     }
   }
   refreshPrinterStatus();
@@ -1286,7 +1372,6 @@ $('#printer-close').addEventListener('click', () => {
   show(back);
 });
 $('#printer-scan').addEventListener('click', () => printer.connectBle().catch(e => toast(e.message)));
-
 /* ═══ Home wiring ═══════════════════════════════════════════ */
 
 $('#btn-list').addEventListener('click', () => { buildTemplates(); show('templates'); });

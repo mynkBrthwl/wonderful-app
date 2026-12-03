@@ -290,6 +290,16 @@ Then set `https://your-domain.example/wonderful-api` in Settings → API endpoin
   * Web Bluetooth for the BLE families (`A50/A80/A81/L11/L12/L2/L3/L4/L50/L80/L90`,
     service `ff00`, write `ff02`, notify `ff03`/`ff01`).
   * Web Serial bridge for classic SPP printers; Safari does not expose SPP.
+* **Any BLE thermal printer works**, whatever name it advertises.  The service
+  UUID is *not* used to identify a printer: `ff00` is shared by many unrelated
+  devices (the Seznik Nexa Pocket among them), and the write characteristic is
+  located by its properties instead.
+* **The proprietary `10 FF xx` control commands** (auto power-off, density,
+  battery, self-test) are only sent to printers whose *name* identifies one of
+  the reference families above.  Those bytes are read by other printers as a
+  shutdown command, which is why the Seznik Nexa Pocket used to switch itself
+  off the moment it was connected.  The auto power-off timer is never written
+  on connect, and every vendor control is refused for an unknown printer.
 * **iPhone/iPad BLE printing:**
   * In the **native iOS app** (see `README-CAPACITOR.md`), BLE works directly.
     Safari and WKWebView expose no Web Bluetooth API, so
@@ -297,14 +307,20 @@ Then set `https://your-domain.example/wonderful-api` in Settings → API endpoin
     and routes it through the `@capacitor-community/bluetooth-le` plugin
     (CoreBluetooth): device selection, service/characteristic discovery,
     notifications for battery replies, and both write styles.
+  * The native scan is deliberately **not filtered by service**: CoreBluetooth
+    only reports peripherals that advertise the requested service, so filtering
+    by `ff00` hid every printer on a different service UUID.  The native picker
+    now lists every nearby device, and the GATT tree is discovered before it
+    is read.
   * In the **browser**, Safari still has no Web Bluetooth API. Open the same
     HTTPS page in the free **Bluefy** browser
     (`https://apps.apple.com/app/bluefy-web-ble-browser/id1492822055`), then use
     Printer → Scan for printers. The in-app **Settings → Printing on iPhone / iPad**
     guide includes a copy-link button.
 * Battery query, vendor self-test, auto-shutdown sync and reconnect of the last
-  BLE printer are implemented. A drop during a print triggers a quiet reconnect;
-  the write size is halved and the gap doubled first to keep iOS links stable.
+  BLE printer are implemented for the known vendor families. A drop during a
+  print triggers a quiet reconnect; the write size is halved and the gap
+  doubled first to keep iOS links stable.
 * Duplicate print triggers are suppressed by a page key (template + values +
   hand settings), with a coarse image signature fallback for freehand/photo
   prints.  A deliberately different prediction still prints immediately.

@@ -132,9 +132,15 @@ For reverse engineering analysis and screenshot comparison:
 - **TSPL**: Label printer protocol
 - **Transport**: CoreBluetooth in the native iOS app; Web Bluetooth (BLE) and Web Serial (USB/Serial bridge) in a browser
 - **Connectivity**: BLE GATT and classic SPP transports:
-  - BLE service UUID `0000ff00-0000-1000-8000-00805f9b34fb`
+  - BLE service UUID `0000ff00-0000-1000-8000-00805f9b34fb` (the write
+    characteristic is located by its properties, so a printer on a different
+    service UUID — such as the Seznik Nexa Pocket — is found too)
   - Notify characteristics `ff03` and `ff01` for battery replies
   - Transport routing by device name prefix: `A50`, `A80`, `A81`, `L11`, `L12`, `L2`, `L3`, `L4`, `L50`, `L80`, `L90` → BLE; others → classic SPP (via Web Serial bridge)
+  - The native iOS scan is **not** filtered by service: CoreBluetooth only
+    reports peripherals that advertise the requested service, so filtering by
+    `ff00` hid every printer on a different service UUID. The native picker
+    now lists every nearby device.
   - Write pacing: adaptive BLE chunks (120 B on Android, 40 B on iOS; up to
     512 B serial) with a short gap, and automatic fallback to 20 B if a link
     rejects a larger write
@@ -144,8 +150,13 @@ For reverse engineering analysis and screenshot comparison:
     settings (with a coarse image fallback for freehand/photo prints), so
     iOS/Bluefy cannot reprint the same prediction
   - Auto-reconnect to remembered printer (Chrome only, via `navigator.bluetooth.getDevices()`)
-  - Auto-shutdown sync on connect (sends the saved auto-shutdown time)
-  - Battery polling on connect and via notifications
+  - **Vendor control commands** (`10 FF xx`: auto-shutdown, density, battery,
+    self-test) are only sent to printers whose *name* identifies one of the
+    reference families. Those bytes are read by other printers as a shutdown
+    command — which is why the Seznik Nexa Pocket used to switch itself off on
+    connect. The auto-shutdown timer is never written on connect, and every
+    vendor control is refused for an unknown printer.
+  - Battery polling on connect and via notifications (vendor printers only)
 
 Print quality is handled by a dedicated halftone stage: previews render at 2×
 and printed pages at 3×, then an exact area-average filter downsamples to the

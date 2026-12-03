@@ -33,6 +33,35 @@ export function isBlePrinterName(name = '') {
   return BLE_NAME_PREFIXES.some(p => up.startsWith(p));
 }
 
+/**
+ * Printers that understand the proprietary `10 FF xx` control protocol
+ * (auto power-off, density, battery, self-test).
+ *
+ * This list is matched on the *device name only*, never on the GATT
+ * service UUID.  Plenty of unrelated printers reuse the `ff00` service
+ * UUID because it is the de-facto standard for cheap BLE thermal
+ * printers, but the `10 FF` commands are specific to the reference
+ * firmware.  On a printer that does not know them the bytes are
+ * interpreted as a shutdown command and the printer switches itself off
+ * the moment it is connected — which is exactly what happened to the
+ * Seznik Nexa Pocket.
+ *
+ * Only printers listed here may receive those bytes.
+ */
+export const VENDOR_COMMAND_NAMES = [
+  'A50', 'A80', 'A81', 'L11', 'L12', 'L2', 'L3', 'L4', 'L50', 'L80', 'L90'
+];
+
+/**
+ * True when the device speaks the vendor `10 FF` control protocol.
+ *
+ * @param {string} name the advertised Bluetooth name
+ */
+export function isVendorCommandPrinter(name = '') {
+  const up = String(name).toUpperCase();
+  return VENDOR_COMMAND_NAMES.some(p => up.startsWith(p));
+}
+
 /** 'ble' for the ff00 BLE families, else 'serial' (SPP bridge). */
 export function transportForName(name = '') {
   return isBlePrinterName(name) ? 'ble' : 'serial';
@@ -429,13 +458,18 @@ export class PrinterService extends Emitter {
   /* ── Web Bluetooth ─────────────────────────────────────── */
 
   /**
-   * Scans and connects over BLE. Filters use the vendor ff00 service plus
-   * the BLE printer name families. Unknown printers still appear when they
-   * advertise ff00.
+   * Scans and connects over BLE.
    *
-   * Many cheap printers do not advertise the ff00 service or a known name in
-   * their advertisement, so the filtered chooser can come up empty on Android.
-   * Pass `{ acceptAll: true }` to show every nearby BLE device instead.
+   * On the web the chooser is filtered by the vendor ff00 service plus the
+   * known printer name families.  On iOS the scan is deliberately *not*
+   * service-filtered: CoreBluetooth only reports peripherals that
+   * advertise the requested service, so a printer on a different service
+   * UUID (such as the Seznik Nexa Pocket) would never appear in the list.
+   * The native build therefore offers every nearby device and picks the
+   * printer from that list.
+   *
+   * Pass `{ acceptAll: true }` to show every nearby BLE device instead of
+   * the filtered list.
    * @param {object} [opts]
    */
   async connectBle(opts = {}) {
@@ -581,6 +615,16 @@ export class PrinterService extends Emitter {
     this.transport = 'ble';
     this._device = device;
     this._userDisconnect = false;
+    // The vendor flag is decided from the advertised name *before* any
+    // characteristic is touched, so that a reply that arrives while the
+    // service is being set up is interpreted correctly.
+    //
+    // The proprietary 10 FF control commands are sent ONLY when the name
+    // identifies one of the reference printer families.  The ff00 service
+    // UUID is deliberately NOT enough: many unrelated printers reuse it,
+    // and the 10 FF bytes are read by those as a shutdown command — the
+    // printer turns itself off the moment it is connected.
+    this.isVendorPrinter = isVendorCommandPrinter(this.deviceName);
     try {
       const server = await device.gatt.connect();
       this._gatt = server;
@@ -588,9 +632,11 @@ export class PrinterService extends Emitter {
 
       let writeChar = null;
       let vendorWrite = null;
-      let hasVendorService = false;
       const services = [];
-      try { services.push(await server.getPrimaryService(BLE_SERVICE)); hasVendorService = true; } catch (_) {}
+      // The ff00 service is fetched first (it holds the write
+      // characteristic on the reference printers), but its presence does
+      // NOT mean the printer understands the 10 FF control commands.
+      try { services.push(await server.getPrimaryService(BLE_SERVICE)); } catch (_) {}
       try { services.push(...await server.getPrimaryServices()); } catch (_) {}
 
       // Web Bluetooth exposes characteristics through the async
@@ -621,10 +667,20 @@ export class PrinterService extends Emitter {
           const uuid = String(ch.uuid || '').toLowerCase();
           // Prefer the vendor write characteristic (ff02) over any other
           // writable characteristic the printer happens to expose.
-          if (writable && uuid === BLE_WRITE) vendorWrite = ch;
+          //
+          // The UUID is compared in its short form as well: CoreBluetooth
+          // reports 16-bit UUIDs as "ff02", while the Web Bluetooth spec
+          // uses the expanded 128-bit form.  Comparing the long form only
+          // never matched on iOS, so the preferred characteristic was
+          // silently ignored and a different writable characteristic
+          // could be picked instead.
+          const isVendorWrite = uuid === BLE_WRITE ||
+            uuid === '0000ff02' || uuid === 'ff02';
+          if (writable && isVendorWrite) vendorWrite = ch;
           else if (writable && !writeChar) writeChar = ch;
           if ((props.notify || props.indicate) &&
-              (uuid === BLE_NOTIFY_A || uuid === BLE_NOTIFY_B)) {
+              (uuid === BLE_NOTIFY_A || uuid === BLE_NOTIFY_B ||
+               uuid === '0000ff01' || uuid === 'ff01')) {
             try {
               await ch.startNotifications();
               ch.addEventListener('characteristicvaluechanged',
@@ -635,17 +691,41 @@ export class PrinterService extends Emitter {
       }
 
       // Last resort for stacks where enumeration yields nothing but direct
-      // UUID lookup still works (some iOS / Bluefy builds).
+      // UUID lookup still works (some iOS / Bluefy builds).  Both the
+      // long and the short form of ff02 are tried, because CoreBluetooth
+      // reports the short one.
       if (!writeChar && !vendorWrite) {
         for (const service of services) {
-          try {
-            const ch = await service?.getCharacteristic?.(BLE_WRITE);
-            if (ch) { vendorWrite = ch; break; }
-          } catch (_) {}
+          for (const uuid of [BLE_WRITE, 'ff02']) {
+            try {
+              const ch = await service?.getCharacteristic?.(uuid);
+              if (ch) { vendorWrite = ch; break; }
+            } catch (_) {}
+          }
+          if (vendorWrite) break;
         }
       }
 
       writeChar = vendorWrite || writeChar;
+      if (!writeChar) {
+        // Nothing writable was found.  On iOS this usually means the GATT
+        // tree was read before the discovery finished, so the services are
+        // fetched once more before giving up.
+        try {
+          const retry = await server.getPrimaryServices();
+          for (const service of retry) {
+            const characteristics = await characteristicsOf(service);
+            for (const ch of characteristics) {
+              const props = ch?.properties || {};
+              if (props.write || props.writeWithoutResponse) {
+                writeChar = ch;
+                break;
+              }
+            }
+            if (writeChar) break;
+          }
+        } catch (_) {}
+      }
       if (!writeChar) throw new Error('No writable characteristic found');
 
       // Pick the write style and chunk size.  Large no-response writes cut
@@ -671,15 +751,10 @@ export class PrinterService extends Emitter {
 
       this._reconnectAttempts = 0;
       this._writeChar = writeChar;
-      // A printer is treated as a vendor ff00 device only when it advertises
-      // the ff00 service or its name matches a known family. Anything else
-      // (e.g. a generic BLE printer reached through "show all devices") must
-      // not receive the proprietary 10 FF control commands.
-      this.isVendorPrinter = hasVendorService || isBlePrinterName(this.deviceName);
       this._remember(device.id, 'ble');
       this._setState('connected', `Connected to ${this.deviceName}`);
       if (!this.isVendorPrinter) {
-        this.emit('status', 'Connected (standard ESC/POS) — vendor controls skipped');
+        this.emit('status', 'Connected — vendor control commands skipped');
       }
       this._afterConnect();
     } catch (err) {
@@ -694,16 +769,28 @@ export class PrinterService extends Emitter {
     }
   }
 
-  /** Restore auto power-off, then poll the battery. */
+  /**
+   * Runs the printer's own housekeeping after a connect.
+   *
+   * Nothing here may switch the printer off.  The `10 FF 12 xx xx` bytes
+   * set the auto power-off timer on the reference firmware, but on a
+   * printer that does not know the protocol they are read as a shutdown
+   * command and the printer dies on connect.  The timer is therefore
+   * only ever set when the user explicitly asks for it in Settings, and
+   * a value of 0 (never power off) is never written.
+   */
   _afterConnect() {
     // Let the printer finish its own connect housekeeping before commands.
     setTimeout(() => {
       if (!this.connected) return;
-      // The 10 FF xx vendor commands are only understood by the ff00 printer
-      // families. On an unknown BLE printer they can be misinterpreted as a
-      // shutdown (the printer powers off), so send nothing in that case.
+      // The 10 FF xx vendor commands are only understood by the reference
+      // printer families (matched on the name). On any other BLE printer
+      // they can be interpreted as a shutdown (the printer powers off), so
+      // send nothing in that case.
       if (!this.isVendorPrinter) return;
-      if (Number.isFinite(this.autoShutMinutes) && this.autoShutMinutes >= 0) {
+      // Only write the auto power-off when the user set a real timer.
+      // 0 means "never", and writing it is pointless and risky.
+      if (Number.isFinite(this.autoShutMinutes) && this.autoShutMinutes > 0) {
         this.send(setShutTime(this.autoShutMinutes));
       }
       if (Number.isFinite(this.density)) this.send(setDensity(this.density));
@@ -735,9 +822,10 @@ export class PrinterService extends Emitter {
     this._writer = port.writable.getWriter();
     this.transport = 'serial';
     this.deviceName = 'Serial printer';
-    // A serial/SPP bridge is an explicit printer link; the vendor control
-    // commands are appropriate there (matching the reference SPP path).
-    this.isVendorPrinter = true;
+    // A serial/SPP bridge is an explicit printer link, but the device
+    // behind it is still unknown, so the proprietary 10 FF commands stay
+    // off.  Printing itself (ESC/POS / TSPL) works without them.
+    this.isVendorPrinter = false;
     this._remember('', 'serial');
     this._setState('connected', 'Connected to serial printer');
     this._startSerialRead();
@@ -762,8 +850,17 @@ export class PrinterService extends Emitter {
 
   /* ── Vendor replies ────────────────────────────────────── */
 
+  /**
+   * Handles a reply from the printer.
+   *
+   * The battery percentage is read from the last byte of the vendor
+   * `10 FF 50 F1` reply.  On a printer that does not speak that protocol
+   * the notification carries something else entirely, so the reply is
+   * only interpreted as a battery level for a known vendor printer.
+   */
   _onVendorData(data) {
     if (!data || !data.length) return;
+    if (!this.isVendorPrinter) return;
     const pct = data[data.length - 1] & 0xFF;
     if (pct <= 100) {
       this.batteryPercent = pct;
@@ -946,6 +1043,13 @@ export class PrinterService extends Emitter {
     return this.send(out);
   }
 
+  /**
+   * Vendor control commands.
+   *
+   * Every one of these is refused for a printer that is not known to
+   * speak the `10 FF` protocol.  Writing them to an unknown printer can
+   * switch it off, so the app never sends them speculatively.
+   */
   queryBattery() { if (!this.isVendorPrinter) return false; return this.send(batteryQuery()); }
   setShutTime(minutes) {
     if (!this.isVendorPrinter) return false;

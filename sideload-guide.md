@@ -65,7 +65,9 @@ running. Keep the VPN refresh active if you want fewer manual steps.
 | "App verification failed" | Developer Mode is off, or the certificate expired. Re-sign and enable Developer Mode. |
 | "Unable to install" | Free Apple ID limit reached, or a signing error. Re-sign; check the installer's log. |
 | Bluetooth does not scan | The app needs the Bluetooth permission, and iOS 13+ requires a physical confirmation to grant it. |
-| Printer never appears | Confirm the printer is in BLE mode and advertising the `ff00` service. Use "Scan all devices" in the Printer screen if the name filter hides it. |
+| Printer never appears | Tap **Scan for printers** — the native scan lists every nearby Bluetooth device, whatever name it advertises. Make sure the printer is switched on and in BLE mode (not classic Bluetooth only). |
+| Printer connects but switches itself off | The printer was sent the vendor `10 FF` control commands. Those are now only sent to printers whose name identifies a known family; if it still happens, check that the device name is not one of `A50/A80/A81/L11/L12/L2/L3/L4/L50/L80/L90`. |
+| Printer connects but never prints | The GATT tree was read before iOS finished discovering it. The app now discovers the services first; if it still fails, disconnect and reconnect the printer. |
 
 ## Keeping it permanent
 

@@ -388,16 +388,30 @@ input, textarea, select { font: inherit; color: inherit; }
 /* Swipe dark screen */
 .swipe-dark {
   position: fixed;
-  inset: 0;
-  /* Cover the safe areas too. `inset:0` alone resolves against the
-     layout viewport, which on iOS stops above the status bar and the home
-     indicator, leaving the clock and the top data visible. */
+  /*
+   * The black screen has to hide EVERYTHING: the status bar, the clock,
+   * and the home indicator.  `inset: 0` alone is not enough on iOS:
+   *
+   *   - `100vh` is the *small* viewport height, so the bottom of the
+   *     screen (the home-indicator strip) stayed uncovered.
+   *   - a negative `bottom` offset fights the explicit `height`, so the
+   *     element ended up with a fixed height and the lower part of the
+   *     display showed the app underneath.
+   *
+   * The layer is therefore sized to the *layout* viewport and pushed
+   * outwards by the safe-area insets, with `height: auto` so the offsets
+   * are honoured instead of being overridden by a fixed height.
+   */
   top: calc(-1 * env(safe-area-inset-top, 0px));
   left: calc(-1 * env(safe-area-inset-left, 0px));
   right: calc(-1 * env(safe-area-inset-right, 0px));
   bottom: calc(-1 * env(safe-area-inset-bottom, 0px));
-  width: 100vw;
-  height: 100vh;
+  width: auto;
+  height: auto;
+  /* 100dvh tracks the *dynamic* viewport, which is what the browser
+     actually paints; the fallback keeps older engines covered. */
+  min-height: 100vh;
+  min-height: 100dvh;
   z-index: 250;
   background: #000;
   touch-action: none;
@@ -427,6 +441,31 @@ input, textarea, select { font: inherit; color: inherit; }
   color: rgba(255, 255, 255, .14);
   pointer-events: none;
   transition: opacity 1.4s ease;
+}
+/* The clear control on the black screen.  It is deliberately dim: the
+   screen must look switched off, but the prediction still has to be
+   wipeable without leaving it. */
+.swipe-dark-clear {
+  position: absolute;
+  top: calc(env(safe-area-inset-top, 0px) + 12px);
+  right: calc(env(safe-area-inset-right, 0px) + 14px);
+  z-index: 2;
+  padding: 7px 13px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, .16);
+  background: rgba(255, 255, 255, .04);
+  color: rgba(255, 255, 255, .34);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  opacity: .5;
+  transition: opacity .25s ease, background .25s ease;
+}
+.swipe-dark-clear:active {
+  opacity: 1;
+  background: rgba(255, 255, 255, .14);
+  color: rgba(255, 255, 255, .8);
 }
 
 /* Swami keypad */
