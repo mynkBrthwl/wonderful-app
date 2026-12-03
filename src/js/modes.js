@@ -714,13 +714,13 @@ function apiMode() {
     style: 'font-size:13px;color:var(--fg-2);background:var(--bg-1);border:1px solid var(--hairline);border-radius:12px;padding:12px;min-height:120px;white-space:pre-wrap;word-break:break-word'
   }, 'Waiting for input…');
 
-  function pickValue(data) {
-    if (data == null) return '';
+  function pickValue(data, depth = 0) {
+    if (data == null || depth > 4) return '';
     if (typeof data === 'string') return data;
     if (typeof data === 'number' || typeof data === 'boolean') return String(data);
-    if (Array.isArray(data)) return data.map(pickValue).filter(Boolean).join('\n');
+    if (Array.isArray(data)) return data.map((item) => pickValue(item, depth + 1)).filter(Boolean).join('\n');
     for (const k of ['value', 'prediction', 'text', 'peek', 'message', 'result']) {
-      if (data[k] != null && data[k] !== '') return pickValue(data[k]);
+      if (data[k] != null && data[k] !== '') return pickValue(data[k], depth + 1);
     }
     return '';
   }

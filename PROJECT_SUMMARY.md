@@ -83,9 +83,9 @@ implemented:
   Speech. **Eyes** requires `TextDetector` in the web build; native OCR is a
   planned seam
 - Classic SPP Bluetooth printers need a USB/serial bridge in Safari
-- **iPhone/iPad BLE printing requires Bluefy** (or a native build): Safari does
-  not expose Web Bluetooth. The app shows setup steps under Settings → Printing
-  on iPhone / iPad.
+- **In a browser on iPhone/iPad, BLE printing requires Bluefy**: Safari does
+  not expose Web Bluetooth. The native app uses CoreBluetooth and needs no
+  browser; setup steps are under Settings → Printing on iPhone / iPad.
 
 ## Next steps
 

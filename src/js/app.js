@@ -1253,8 +1253,8 @@ $('#btn-lock').addEventListener('click', () => {
     title: 'Lock',
     body: h('div', {},
       h('p', {}, 'Hide the app behind a passcode so the screen cannot be seen during a routine.'),
-      h('p', { class: 'hint' }, 'Locking is available in the native iOS app. ' +
-        'In this web build the screen is obscured until you tap to reveal.')),
+      h('p', { class: 'hint' }, 'This build uses a temporary screen blur, not a native passcode lock. ' +
+        'The screen stays obscured until you tap to reveal.')),
     confirmText: 'Hide', cancelText: 'Cancel',
     onConfirm: () => { document.documentElement.style.filter = 'blur(28px)'; setTimeout(() => document.documentElement.style.filter = '', 1500); }
   });
