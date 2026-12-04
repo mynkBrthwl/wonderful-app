@@ -927,14 +927,14 @@ export class PrinterService extends Emitter {
 
       if (writeType === 'noresp') {
         if (!this._paceAdapted) {
-          this._bleChunkSize = Math.min(maxCharLength, 180);
-          this._writeDelayMs = 2;
+          this._bleChunkSize = 20;
+          this._writeDelayMs = 4;
         }
       } else {
-        this._bleChunkSize = Math.min(maxCharLength, 180);
-        // With-response writes are ACKed by the link layer — that pacing
-        // is enough, extra gaps only slow the page down.
-        this._writeDelayMs = writeType === 'withresp' ? 0 : 8;
+        this._bleChunkSize = 20;
+        // With-response writes are ACKed by the link layer, which paces
+        // the link on top of the small gap.
+        this._writeDelayMs = writeType === 'withresp' ? 2 : 8;
       }
 
       this._reconnectAttempts = 0;
@@ -1109,13 +1109,13 @@ export class PrinterService extends Emitter {
   _chunkSize() {
     if (this.transport === 'serial') return 512;
 
-    // BLE ceiling: 180 bytes fits the ATT MTU every iOS/Android stack
-    // negotiates (MTU 185+ → 182 usable).  With ACKed writes and the
-    // 0x02/0xF0 credit handshake guarding the printer's RX buffer, large
-    // chunks are safe — 20-byte writes made pages take 30+ seconds.
-    // _degradePacing() lowers _bleChunkSize when a link struggles.
+    // Hard cap at 20 bytes for BLE.  This is not conservatism — the
+    // printer's BLE firmware only buffers about 20 bytes between credit
+    // packets (which is why the vendor SDK writes 20-byte chunks over
+    // BLE).  180-byte chunks delivered a corrupt raster and the printer
+    // printed nothing; 20 bytes prints.  Serial keeps 512.
     const maxCharLength = this._writeChar?.maxValueLength || 512;
-    return Math.min(maxCharLength, this._bleChunkSize || 180);
+    return Math.min(maxCharLength, 20);
   }
 
   async _pump() {
@@ -1140,11 +1140,11 @@ export class PrinterService extends Emitter {
             await this._writeGatt(chunk);
           } catch (err) {
             // Whether the link rejected the size or its buffer filled up,
-            // the safe recovery is the same: halve the payload, add a
-            // little pacing and retry this chunk.
+            // the safe recovery is the same: drop to the firmware's
+            // 20-byte payload, add a little pacing and retry this chunk.
             if (step > 20) {
-              this._bleChunkSize = Math.max(20, Math.floor(step / 2));
-              this._writeDelayMs = Math.max(this._writeDelayMs || 0, 4);
+              this._bleChunkSize = 20;
+              this._writeDelayMs = Math.max(this._writeDelayMs || 0, 6);
               continue;
             }
             throw err;

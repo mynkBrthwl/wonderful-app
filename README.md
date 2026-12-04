@@ -141,10 +141,11 @@ For reverse engineering analysis and screenshot comparison:
     reports peripherals that advertise the requested service, so filtering by
     `ff00` hid every printer on a different service UUID. The native picker
     now lists every nearby device.
-  - Write pacing: up to 180-byte BLE chunks (the ATT MTU ceiling) with
-    ACKed writes on iOS — 20-byte writes made every page crawl. The
-    printer's `0x02` status packets gate the flow, so the RX buffer is
-    never overrun; up to 512 B over the serial bridge
+  - Write pacing: 20-byte BLE chunks — the printer's BLE firmware only
+    buffers ~20 bytes between credit packets (the vendor SDK writes 20
+    too; 180-byte chunks corrupted the raster and printed nothing). The
+    `0x02` status packets gate the flow; up to 512 B over the serial
+    bridge
   - **Flow control is honoured**: the printer's 3-byte status packet
     starting `0x02` is answered with the `0xF0` credit byte before the next
     chunk, and printing pauses while credit is outstanding (max 300 ms, so

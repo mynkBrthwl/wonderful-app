@@ -906,14 +906,14 @@ try {
 
   const fast = makePrinter(180);
   fast.svc.printImage(blank(576, 40));
-  await new Promise(r => setTimeout(r, 300));
+  await new Promise(r => setTimeout(r, 400));
   const sentBytes = fast.chunks.reduce((a, b) => a + b, 0);
   const wideChunks = Math.max(...fast.chunks, 0);
-  // 180 B chunks (ATT MTU ceiling) with ACKed writes + the credit
-  // handshake keep the printer safe while a page takes seconds, not a
-  // minute — 20-byte writes made every page crawl.
-  console.log(wideChunks === 180 && sentBytes > 1000 && fast.chunks.length === 17
-    ? `✅ BLE writes use 180 B chunks (${fast.chunks.length} writes, ${sentBytes} B)`
+  // The BLE firmware buffers only ~20 bytes between credit packets, so
+  // every write is capped there regardless of the negotiated chunk —
+  // 180-byte chunks delivered a corrupt raster and printed nothing.
+  console.log(wideChunks === 20 && sentBytes > 1000 && fast.chunks.length === 146
+    ? `✅ BLE writes stay at the firmware's 20-byte chunk (${fast.chunks.length} writes)`
     : `❌ BLE chunking wrong (${wideChunks} B, ${fast.chunks.length} writes)`);
 
   const clamp = makePrinter(120);
@@ -1058,15 +1058,15 @@ try {
     ? '✅ a different prediction still prints immediately'
     : '❌ a different page was wrongly suppressed');
 
-  // A large chunk setting must never produce a write past the 180-byte
-  // ATT ceiling: the cap is enforced at the chunker, not where chunks
+  // A large chunk setting must never produce a write past the firmware's
+  // 20-byte buffer: the cap is enforced at the chunker, not where chunks
   // are set.
   const retry = makePrinter(120);
   retry.svc.printImage(blank(576, 8));
-  await new Promise(r => setTimeout(r, 300));
-  console.log(retry.chunks.length > 0 && Math.max(...retry.chunks) <= 180 &&
+  await new Promise(r => setTimeout(r, 400));
+  console.log(retry.chunks.length > 0 && Math.max(...retry.chunks) <= 20 &&
       retry.svc.state === 'connected'
-    ? '✅ writes stay inside the 180 B ATT ceiling with any chunk setting'
+    ? '✅ writes stay at 20 B even with a stale large chunk setting'
     : `❌ oversized write slipped through (${Math.max(...retry.chunks, 0)} B)`);
 
   const pace = makePrinter(180).svc;
@@ -1102,7 +1102,7 @@ try {
 
   // The pump must hold the page after the first chunk while credit is
   // outstanding, and resume once a 0x02 status packet grants it.
-  const held = makePrinter(180).svc;
+  const held = makePrinter(20).svc;
   held.transport = 'ble';
   held.deviceName = 'SEZNIK NEXA POCKET';
   held._flowSeen = true;
@@ -1111,7 +1111,7 @@ try {
   held._writeChar.writeValueWithoutResponse = async (bytes) => {
     allWrites.push(Uint8Array.from(bytes));
   };
-  held.printImage(blank(576, 5));   // 403-byte job → 3 chunks of 180 B
+  held.printImage(blank(576, 5));   // 399-byte job → 20 chunks of 20 B
   await new Promise(r => setTimeout(r, 80));
   const dataChunks = (arr) => arr.filter(w => w.length > 1).length;
   const credits = (arr) => arr.filter(w => w.length === 1 && w[0] === 0xF0).length;
@@ -1119,7 +1119,7 @@ try {
   held._onVendorData(new DataView(new Uint8Array([0x02, 0x51, 0x78]).buffer));
   await new Promise(r => setTimeout(r, 400));
   console.log(wroteWhileHeld === 1 && credits(allWrites) === 1 &&
-      !held._awaitingCredit && dataChunks(allWrites) === 3 &&
+      !held._awaitingCredit && dataChunks(allWrites) === 20 &&
       held.state === 'connected'
     ? '✅ printing pauses while credit is outstanding, resumes on the next status'
     : `❌ credit wait wrong (held=${wroteWhileHeld}, credits=${credits(allWrites)}, ` +
