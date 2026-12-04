@@ -100,6 +100,27 @@ export function isCompactHeadPrinter(name = '') {
 const RASTER_THRESHOLD = 150;
 
 /**
+ * Chooses the GATT write type for a link.
+ *
+ * iOS CoreBluetooth *silently drops* write-without-response calls when the
+ * peripheral's buffer fills — no error, no backpressure.  One dropped
+ * chunk mid-raster shifts the byte stream, the raster dimensions arrive
+ * corrupt, and cheap firmware resets: the printer switches itself off
+ * mid-page.  Write-with-response is ACKed by the link layer, so it cannot
+ * drop and it paces itself; the native (CoreBluetooth) build therefore
+ * prefers it whenever the characteristic supports it.  Android/browser
+ * stacks queue no-response writes reliably, so they keep the faster path.
+ *
+ * @param {object} o { noResp, withResp, native }
+ * @returns {'noresp'|'withresp'|'fallback'}
+ */
+export function chooseWriteType({ noResp, withResp, native }) {
+  if (noResp && !(native && withResp)) return 'noresp';
+  if (withResp) return 'withresp';
+  return 'fallback';
+}
+
+/**
  * Resolves the print shading for a page.
  *
  * 'auto' (the default) prints text, handwriting and the reveal drawings
@@ -591,6 +612,12 @@ export class PrinterService extends Emitter {
     } catch (_) { return false; }
   }
 
+  /** True when running inside the native Capacitor (CoreBluetooth) shell. */
+  _isNative() {
+    try { return !!window.Capacitor?.isNativePlatform?.(); }
+    catch (_) { return false; }
+  }
+
   /* ── Web Bluetooth ─────────────────────────────────────── */
 
   /**
@@ -875,25 +902,28 @@ export class PrinterService extends Emitter {
       // 0x02 status packet, answered with a 0xF0 credit.  Larger no-response
       // writes overrun the RX buffer of cheap firmware, which then resets
       // mid-page — the printer appears to switch itself off while printing.
-      // That is why 40/64-byte "faster" chunks had to go: the head only
-      // consumes one row every ~50 ms anyway, so 20 B @ 4 ms keeps up with
-      // the motor while matching what the firmware actually buffers.
+      // The head only consumes one row every ~50 ms anyway, so 20 B keeps up
+      // with the motor while matching what the firmware actually buffers.
       const noResp = !!(writeChar.properties?.writeWithoutResponse &&
         writeChar.writeValueWithoutResponse);
       const withResp = !!(writeChar.properties?.write && writeChar.writeValueWithResponse);
-      this._preferNoResponse = noResp;
+      const writeType = chooseWriteType({
+        noResp, withResp, native: this._isNative()
+      });
+      this._preferNoResponse = writeType === 'noresp';
 
       // Respect the characteristic's maximum value length to prevent printer crashes
       const maxCharLength = writeChar.maxValueLength || 512;
 
-      if (noResp) {
+      if (writeType === 'noresp') {
         if (!this._paceAdapted) {
           this._bleChunkSize = Math.min(maxCharLength, 20);
           this._writeDelayMs = 4;
         }
       } else {
         this._bleChunkSize = Math.min(maxCharLength, 20);
-        this._writeDelayMs = withResp ? 2 : 8; // awaiting a response already paces
+        // With-response writes are ACKed, which already paces the link.
+        this._writeDelayMs = writeType === 'withresp' ? 2 : 8;
       }
 
       this._reconnectAttempts = 0;

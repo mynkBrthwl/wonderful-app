@@ -829,6 +829,20 @@ try {
   console.log(shortUuidOk
     ? '✅ the write characteristic is matched in short and long UUID form'
     : '❌ the write characteristic is only matched in the long UUID form');
+
+  // iOS CoreBluetooth silently drops write-without-response calls when the
+  // peripheral's buffer fills; one dropped chunk corrupts the raster and
+  // resets the printer.  The native build must prefer ACKed writes.
+  const wt = p.chooseWriteType;
+  const writeTypeOk = typeof wt === 'function' &&
+    wt({ noResp: true, withResp: true, native: true }) === 'withresp' &&
+    wt({ noResp: true, withResp: true, native: false }) === 'noresp' &&
+    wt({ noResp: true, withResp: false, native: true }) === 'noresp' &&
+    wt({ noResp: false, withResp: true, native: false }) === 'withresp' &&
+    wt({ noResp: false, withResp: false, native: false }) === 'fallback';
+  console.log(writeTypeOk
+    ? '✅ the native build prefers ACKed (with-response) writes to avoid drops'
+    : '❌ write-type choice wrong for the native iOS link');
 } catch (e) {
   console.log('❌ Printer connectivity test failed:', e.message);
 }
