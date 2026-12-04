@@ -421,15 +421,17 @@ try {
   }
   const bytes = escposRaster({ width: w, height: h, data });
   const bpr = (w + 7) >> 3;
-  const framingOK = bytes[0] === 0x1b && bytes[1] === 0x40 &&
-    bytes[2] === 0x1d && bytes[3] === 0x76 &&
-    bytes.length === 13 + bpr * h &&
-    bytes[bytes.length - 1] === 0x0A;
+  // The vendor printBitmap() emits GS v 0 + raster only — no ESC @.  A
+  // buffer reset inside an open vendor job aborts the job and swallows
+  // the page (connected, but nothing prints).
+  const framingOK = bytes[0] === 0x1d && bytes[1] === 0x76 && bytes[2] === 0x30 &&
+    bytes.length === 11 + bpr * h &&
+    bytes[bytes.length - 1] === 120;
   console.log(framingOK
-    ? '✅ ESC/POS raster framing (GS v 0 + feed, no cut by default)'
+    ? '✅ ESC/POS raster framing (GS v 0 + ESC J feed, no reset, no cut)'
     : '❌ ESC/POS raster framing');
   const cutBytes = escposRaster({ width: w, height: h, data }, { cut: true });
-  const cutOK = cutBytes.length === 17 + bpr * h &&
+  const cutOK = cutBytes.length === 15 + bpr * h &&
     cutBytes[cutBytes.length - 4] === 0x1d && cutBytes[cutBytes.length - 3] === 0x56;
   console.log(cutOK
     ? '✅ the cut command is opt-in (pocket printers cannot cut)'
@@ -927,7 +929,8 @@ try {
   const clampJob = new Uint8Array(clampBytes.reduce((a, w) => a + w.length, 0));
   let co = 0;
   for (const w of clampBytes) { clampJob.set(w, co); co += w.length; }
-  const bpr = clampJob.length > 28 ? (clampJob[27] | (clampJob[28] << 8)) : 0;
+  // 21 bytes of job prefix, then GS v 0 (4) — xL/xH sit at 25/26.
+  const bpr = clampJob.length > 26 ? (clampJob[25] | (clampJob[26] << 8)) : 0;
   console.log(bpr === 76
     ? '✅ a saved 960-dot width is clamped to the 608-dot head'
     : `❌ width clamp wrong (${bpr * 8} dots)`);
@@ -946,7 +949,7 @@ try {
   const nexaJob = new Uint8Array(nexaBytes.reduce((a, w) => a + w.length, 0));
   let no = 0;
   for (const w of nexaBytes) { nexaJob.set(w, no); no += w.length; }
-  const nbpr = nexaJob.length > 28 ? (nexaJob[27] | (nexaJob[28] << 8)) : 0;
+  const nbpr = nexaJob.length > 26 ? (nexaJob[25] | (nexaJob[26] << 8)) : 0;
   const nexaNotCompact = typeof p.isCompactHeadPrinter === 'function' &&
     !p.isCompactHeadPrinter('SEZNIK NEXA POCKET') &&
     !p.isCompactHeadPrinter('Nexa_7CA2');
@@ -967,7 +970,7 @@ try {
   const compactJob = new Uint8Array(compactBytes.reduce((a, w) => a + w.length, 0));
   let po = 0;
   for (const w of compactBytes) { compactJob.set(w, po); po += w.length; }
-  const cbpr = compactJob.length > 28 ? (compactJob[27] | (compactJob[28] << 8)) : 0;
+  const cbpr = compactJob.length > 26 ? (compactJob[25] | (compactJob[26] << 8)) : 0;
   const compactFlag = p.isCompactHeadPrinter('PERIPAGE_A6') &&
     p.isCompactHeadPrinter('MXW_Pocket') &&
     !p.isCompactHeadPrinter('A80');
@@ -998,10 +1001,10 @@ try {
   const jobTail = job.length >= 4 &&
     job[job.length - 4] === 0x10 && job[job.length - 3] === 0xFF &&
     job[job.length - 2] === 0xF1 && job[job.length - 1] === 0x45;
-  const rasterAt = job[21] === 0x1B && job[22] === 0x40 &&
-    job[23] === 0x1D && job[24] === 0x76;
+  const rasterAt = job[21] === 0x1D && job[22] === 0x76 &&
+    job[23] === 0x30 && job[24] === 0x00;
   console.log(jobHead && jobTail && rasterAt
-    ? '✅ every page is wrapped: density + wake + job open, ESC/POS page, job close'
+    ? '✅ every page is wrapped: density + wake + job open, GS v 0 page, job close'
     : `❌ job framing wrong (head=${jobHead}, tail=${jobTail}, raster=${rasterAt})`);
 
   // printText must also avoid the cut bytes unless the user opts in.

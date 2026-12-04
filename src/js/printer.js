@@ -293,7 +293,10 @@ export function escposRaster(img, opts = {}) {
   const out = new Uint8Array(width * height / 4 + 128);
   let p = 0;
 
-  out[p++] = 0x1B; out[p++] = 0x40;          // ESC @  reset
+  // No ESC @ here — byte-verified from the vendor SDK's printBitmap(): it
+  // emits `GS v 0` + raster only.  A buffer reset (1B 40) inside an open
+  // vendor job aborts the job and swallows the page: the printer stays on
+  // but prints nothing.
   out[p++] = 0x1D; out[p++] = 0x76; out[p++] = 0x30; out[p++] = 0x00; // GS v 0
   out[p++] = bytesPerRow & 0xFF;
   out[p++] = (bytesPerRow >> 8) & 0xFF;
@@ -311,7 +314,10 @@ export function escposRaster(img, opts = {}) {
   out.set(raster, p);
   p += raster.length;
 
-  out[p++] = 0x0A; out[p++] = 0x0A; out[p++] = 0x0A;   // feed
+  // Trail the page the way the vendor CallPrint does — printLinedots(120)
+  // is ESC J 120, "print and feed 120 dots" — so the page clears the head
+  // and can be torn off.
+  out[p++] = 0x1B; out[p++] = 0x4A; out[p++] = 120;   // ESC J 120
   // A cut command is meaningless on a pocket printer without a cutter and
   // some firmware mis-reads GS V as a reset/shutdown.  It is therefore
   // opt-in: the default is feed-only so the page can be torn off by hand.
@@ -1274,10 +1280,10 @@ export class PrinterService extends Emitter {
   printText(text) {
     const body = new TextEncoder().encode(`${text}\n\n\n`);
     const cut = this.cutPaper === true;
+    // No ESC @: inside a vendor job a buffer reset aborts the job.
     const out = new Uint8Array(body.length + 8);
-    out[0] = 0x1B; out[1] = 0x40;
-    out.set(body, 2);
-    let n = 2 + body.length;
+    out.set(body, 0);
+    let n = body.length;
     if (cut) { out[n++] = 0x1D; out[n++] = 0x56; out[n++] = 66; out[n++] = 3; }
     return this.send(wrapJob(out.subarray(0, n), this.density));
   }

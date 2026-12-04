@@ -132,10 +132,9 @@ ok(packed.some(v => v !== 0), 'raster contains ink');
 /* 5b — ESC/POS + TSPL framing */
 const esc = escposRaster(img, { dither: true });
 const bpr = (a.width + 7) >> 3;
-ok(esc[0] === 0x1B && esc[1] === 0x40, 'ESC/POS reset header');
-ok(esc[2] === 0x1D && esc[3] === 0x76 && esc[4] === 0x30, 'GS v 0 raster command');
-ok((esc[6] | (esc[7] << 8)) === bpr && (esc[8] | (esc[9] << 8)) === a.height, `raster dimensions ${bpr}×${a.height}`);
-ok(esc.length === 10 + bpr * a.height + 7, `ESC/POS length ${esc.length} bytes`);
+ok(esc[0] === 0x1D && esc[1] === 0x76 && esc[2] === 0x30, 'GS v 0 raster command (no ESC @ inside a vendor job)');
+ok((esc[4] | (esc[5] << 8)) === bpr && (esc[6] | (esc[7] << 8)) === a.height, `raster dimensions ${bpr}×${a.height}`);
+ok(esc.length === 8 + bpr * a.height + 7, `ESC/POS length ${esc.length} bytes`);
 const cut = esc.subarray(esc.length - 4);
 ok(cut[0] === 0x1D && cut[1] === 0x56, 'GS V cut at end');
 const tspl = tsplBitmap(img, 58, { dither: true });
