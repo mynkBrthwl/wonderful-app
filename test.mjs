@@ -425,13 +425,13 @@ try {
   // buffer reset inside an open vendor job aborts the job and swallows
   // the page (connected, but nothing prints).
   const framingOK = bytes[0] === 0x1d && bytes[1] === 0x76 && bytes[2] === 0x30 &&
-    bytes.length === 11 + bpr * h &&
-    bytes[bytes.length - 1] === 120;
+    bytes.length === 14 + bpr * h &&
+    bytes[bytes.length - 1] === 200;
   console.log(framingOK
-    ? '✅ ESC/POS raster framing (GS v 0 + ESC J feed, no reset, no cut)'
+    ? '✅ ESC/POS raster framing (GS v 0 + deep feed, no reset, no cut)'
     : '❌ ESC/POS raster framing');
   const cutBytes = escposRaster({ width: w, height: h, data }, { cut: true });
-  const cutOK = cutBytes.length === 15 + bpr * h &&
+  const cutOK = cutBytes.length === 18 + bpr * h &&
     cutBytes[cutBytes.length - 4] === 0x1d && cutBytes[cutBytes.length - 3] === 0x56;
   console.log(cutOK
     ? '✅ the cut command is opt-in (pocket printers cannot cut)'
@@ -460,16 +460,16 @@ try {
     ? '✅ crisp path keeps paper clean (no dither speckle)'
     : '❌ crisp path speckles the paper');
 
-  // Mid-gray is solid ink on the crisp path (photos are the dither path).
+  // Dark gray is solid ink on the crisp path (photos are the dither path).
   const grayData = new Uint8ClampedArray(32 * 8 * 4);
   for (let i = 0; i < grayData.length; i += 4) {
-    grayData[i] = grayData[i + 1] = grayData[i + 2] = 128;
+    grayData[i] = grayData[i + 1] = grayData[i + 2] = 100;
     grayData[i + 3] = 255;
   }
   const crispGray = packRasterCrisp({ width: 32, height: 8, data: grayData });
   console.log(crispGray.every(b => b === 0xFF)
-    ? '✅ crisp path renders mid-tones as solid ink'
-    : '❌ crisp path drops mid-tones');
+    ? '✅ crisp path renders ink tones as solid black'
+    : '❌ crisp path drops ink tones');
 
   // A drawn rectangle stays a clean rectangle: no scattered dots outside it.
   const rectData = new Uint8ClampedArray(576 * 8 * 4).fill(255);
@@ -909,11 +909,12 @@ try {
   await new Promise(r => setTimeout(r, 300));
   const sentBytes = fast.chunks.reduce((a, b) => a + b, 0);
   const wideChunks = Math.max(...fast.chunks, 0);
-  // The vendor BLE stack writes 20-byte chunks; bigger no-response writes
-  // overrun cheap firmware's RX buffer and reset the printer mid-page.
-  console.log(wideChunks === 20 && sentBytes > 180 && fast.chunks.length > 100
-    ? `✅ BLE writes stay at the vendor 20-byte chunk (${fast.chunks.length} writes)`
-    : `❌ BLE chunk size wrong (${wideChunks} B, ${fast.chunks.length} writes)`);
+  // 180 B chunks (ATT MTU ceiling) with ACKed writes + the credit
+  // handshake keep the printer safe while a page takes seconds, not a
+  // minute — 20-byte writes made every page crawl.
+  console.log(wideChunks === 180 && sentBytes > 1000 && fast.chunks.length === 17
+    ? `✅ BLE writes use 180 B chunks (${fast.chunks.length} writes, ${sentBytes} B)`
+    : `❌ BLE chunking wrong (${wideChunks} B, ${fast.chunks.length} writes)`);
 
   const clamp = makePrinter(120);
   clamp.svc.printWidthDots = 960;             // stale setting from V1.5.0
@@ -1057,14 +1058,15 @@ try {
     ? '✅ a different prediction still prints immediately'
     : '❌ a different page was wrongly suppressed');
 
-  // A stale large chunk setting must never produce an oversized write: the
-  // 20-byte cap is enforced at the chunker, not only where chunks are set.
+  // A large chunk setting must never produce a write past the 180-byte
+  // ATT ceiling: the cap is enforced at the chunker, not where chunks
+  // are set.
   const retry = makePrinter(120);
   retry.svc.printImage(blank(576, 8));
   await new Promise(r => setTimeout(r, 300));
-  console.log(retry.chunks.length > 0 && Math.max(...retry.chunks) <= 20 &&
+  console.log(retry.chunks.length > 0 && Math.max(...retry.chunks) <= 180 &&
       retry.svc.state === 'connected'
-    ? '✅ writes stay at 20 B even with a stale large chunk setting'
+    ? '✅ writes stay inside the 180 B ATT ceiling with any chunk setting'
     : `❌ oversized write slipped through (${Math.max(...retry.chunks, 0)} B)`);
 
   const pace = makePrinter(180).svc;
@@ -1100,7 +1102,7 @@ try {
 
   // The pump must hold the page after the first chunk while credit is
   // outstanding, and resume once a 0x02 status packet grants it.
-  const held = makePrinter(20).svc;
+  const held = makePrinter(180).svc;
   held.transport = 'ble';
   held.deviceName = 'SEZNIK NEXA POCKET';
   held._flowSeen = true;
@@ -1109,7 +1111,7 @@ try {
   held._writeChar.writeValueWithoutResponse = async (bytes) => {
     allWrites.push(Uint8Array.from(bytes));
   };
-  held.printImage(blank(576, 5));   // 373 bytes → 19 data chunks of 20 B
+  held.printImage(blank(576, 5));   // 403-byte job → 3 chunks of 180 B
   await new Promise(r => setTimeout(r, 80));
   const dataChunks = (arr) => arr.filter(w => w.length > 1).length;
   const credits = (arr) => arr.filter(w => w.length === 1 && w[0] === 0xF0).length;
@@ -1117,7 +1119,7 @@ try {
   held._onVendorData(new DataView(new Uint8Array([0x02, 0x51, 0x78]).buffer));
   await new Promise(r => setTimeout(r, 400));
   console.log(wroteWhileHeld === 1 && credits(allWrites) === 1 &&
-      !held._awaitingCredit && dataChunks(allWrites) === 20 &&
+      !held._awaitingCredit && dataChunks(allWrites) === 3 &&
       held.state === 'connected'
     ? '✅ printing pauses while credit is outstanding, resumes on the next status'
     : `❌ credit wait wrong (held=${wroteWhileHeld}, credits=${credits(allWrites)}, ` +

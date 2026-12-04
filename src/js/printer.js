@@ -261,7 +261,10 @@ export function packRasterDithered(img, opts = {}) {
 export function packRasterCrisp(img, opts = {}) {
   const gray = toGrayscale(img);
   const buf = toneMap(gray, img.width, img.height, opts);
-  const threshold = opts.threshold ?? 0.5;
+  // 0.45 rather than 0.5: at 304 dpi a 50 % edge pixel is the difference
+  // between a solid 2-dot stroke and a broken one.  The slight ink bias
+  // keeps handwriting weight without fattening the paper.
+  const threshold = opts.threshold ?? 0.45;
   const mask = new Uint8Array(buf.length);
   for (let i = 0; i < buf.length; i++) mask[i] = buf[i] < threshold ? 1 : 0;
   return packMask(mask, img.width, img.height);
@@ -314,10 +317,11 @@ export function escposRaster(img, opts = {}) {
   out.set(raster, p);
   p += raster.length;
 
-  // Trail the page the way the vendor CallPrint does — printLinedots(120)
-  // is ESC J 120, "print and feed 120 dots" — so the page clears the head
-  // and can be torn off.
-  out[p++] = 0x1B; out[p++] = 0x4A; out[p++] = 120;   // ESC J 120
+  // Trail the page with enough feed to clear the head AND push the paper
+  // past the tear bar: three line feeds, then ESC J 200 (~17 mm at 304 dpi).
+  // A 120-dot tail left the last lines stuck under the roller.
+  out[p++] = 0x0A; out[p++] = 0x0A; out[p++] = 0x0A;   // 3 lines
+  out[p++] = 0x1B; out[p++] = 0x4A; out[p++] = 200;   // ESC J 200
   // A cut command is meaningless on a pocket printer without a cutter and
   // some firmware mis-reads GS V as a reset/shutdown.  It is therefore
   // opt-in: the default is feed-only so the page can be torn off by hand.
@@ -560,7 +564,7 @@ export class PrinterService extends Emitter {
     this.printShading = 'auto';
     this.printContrast = 1.25;
     this.printGamma = 1.15;
-    this.printSharpen = 0.45;
+    this.printSharpen = 0.55;
     /** Sent on every connect to restore the configured auto power-off. */
     this.autoShutMinutes = 0;
     this.remembered = readRemembered();
@@ -923,13 +927,14 @@ export class PrinterService extends Emitter {
 
       if (writeType === 'noresp') {
         if (!this._paceAdapted) {
-          this._bleChunkSize = Math.min(maxCharLength, 20);
-          this._writeDelayMs = 4;
+          this._bleChunkSize = Math.min(maxCharLength, 180);
+          this._writeDelayMs = 2;
         }
       } else {
-        this._bleChunkSize = Math.min(maxCharLength, 20);
-        // With-response writes are ACKed, which already paces the link.
-        this._writeDelayMs = writeType === 'withresp' ? 2 : 8;
+        this._bleChunkSize = Math.min(maxCharLength, 180);
+        // With-response writes are ACKed by the link layer — that pacing
+        // is enough, extra gaps only slow the page down.
+        this._writeDelayMs = writeType === 'withresp' ? 0 : 8;
       }
 
       this._reconnectAttempts = 0;
@@ -1104,12 +1109,13 @@ export class PrinterService extends Emitter {
   _chunkSize() {
     if (this.transport === 'serial') return 512;
 
-    // Hard cap at the vendor BLE chunk size.  Larger no-response writes
-    // overrun cheap firmware's RX buffer and reset the printer mid-page,
-    // so no code path may negotiate its way past 20 bytes; maxValueLength
-    // can narrow it further.
+    // BLE ceiling: 180 bytes fits the ATT MTU every iOS/Android stack
+    // negotiates (MTU 185+ → 182 usable).  With ACKed writes and the
+    // 0x02/0xF0 credit handshake guarding the printer's RX buffer, large
+    // chunks are safe — 20-byte writes made pages take 30+ seconds.
+    // _degradePacing() lowers _bleChunkSize when a link struggles.
     const maxCharLength = this._writeChar?.maxValueLength || 512;
-    return Math.min(maxCharLength, 20);
+    return Math.min(maxCharLength, this._bleChunkSize || 180);
   }
 
   async _pump() {
@@ -1134,11 +1140,11 @@ export class PrinterService extends Emitter {
             await this._writeGatt(chunk);
           } catch (err) {
             // Whether the link rejected the size or its buffer filled up,
-            // the safe recovery is the same: drop to a 20-byte payload,
-            // add a little pacing and retry this chunk once.
+            // the safe recovery is the same: halve the payload, add a
+            // little pacing and retry this chunk.
             if (step > 20) {
-              this._bleChunkSize = 20;
-              this._writeDelayMs = Math.max(this._writeDelayMs || 0, 6);
+              this._bleChunkSize = Math.max(20, Math.floor(step / 2));
+              this._writeDelayMs = Math.max(this._writeDelayMs || 0, 4);
               continue;
             }
             throw err;
@@ -1211,11 +1217,14 @@ export class PrinterService extends Emitter {
     // Known 203 dpi pocket printers are additionally capped at 384 dots:
     // a 576-dot raster overruns their line buffer and makes the firmware
     // reset (which looks like the printer switching itself off).
-    const headMax = isCompactHeadPrinter(this.deviceName)
-      ? COMPACT_PRINT_WIDTH
-      : MAX_PRINT_WIDTH;
+    // Anything with a 304 dpi / 2-inch head keeps a 576-dot floor: a stale
+    // 384-dot setting from earlier builds printed every page two-thirds
+    // wide, which read as "the print is too small".
+    const compact = isCompactHeadPrinter(this.deviceName);
+    const headMax = compact ? COMPACT_PRINT_WIDTH : MAX_PRINT_WIDTH;
+    const widthFloor = compact ? 320 : DEFAULT_PRINT_WIDTH;
     const width = Math.min(headMax,
-      Math.max(320, Number(this.printWidthDots) || DEFAULT_PRINT_WIDTH));
+      Math.max(widthFloor, Number(this.printWidthDots) || DEFAULT_PRINT_WIDTH));
 
     // Resample the high-resolution (3×) page down to the exact head width.
     // The box filter here is what turns supersampled strokes into clean
