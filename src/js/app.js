@@ -16,6 +16,7 @@ import {
   DEFAULT_HAND_ID
 } from './handwriting.js';
 import { mountHandCapture } from './hand-capture.js';
+import { isSppAvailable, listBonded } from './spp-capacitor.js';
 
 /* In the native build, install the Web Bluetooth polyfill BEFORE printer.js
    is used. The import is static so it is evaluated first, and the polyfill
@@ -1396,8 +1397,10 @@ function refreshPrinterList() {
   } else {
     const rem = printer.remembered;
     if (rem) {
+      const transportLabel = rem.transport === 'serial' ? 'USB bridge'
+        : rem.transport === 'spp' ? 'Classic Bluetooth' : 'Bluetooth LE';
       addRow(rem.name,
-        `Last used · ${rem.transport === 'serial' ? 'USB bridge' : 'Bluetooth LE'}`,
+        `Last used · ${transportLabel}`,
         () => printer.reconnectRemembered().catch(e => toast(e.message)),
         h('span', { class: 'val' }, 'Reconnect'));
     }
@@ -1431,6 +1434,13 @@ function refreshPrinterList() {
         try { await printer.connectSerial(); } catch (err) { toast(err.message); }
       }, h('span', { class: 'val' }, 'USB'));
     }
+    if (isSppAvailable()) {
+      // Android native build: classic Bluetooth prints at 512-byte speed,
+      // ~15× faster than this printer's credit-paced BLE firmware.
+      addRow('Classic Bluetooth (fast)', 'Paired printers · full speed', async () => {
+        try { await openSppChooser(); } catch (err) { toast(err.message); }
+      }, h('span', { class: 'val' }, 'SPP'));
+    }
     if (!hasWebBluetooth()) {
       list.append(h('div', { class: 'printer-hint', style: 'color:var(--gold)' },
         isIosDevice()
@@ -1455,6 +1465,32 @@ $('#printer-close').addEventListener('click', () => {
   show(back);
 });
 $('#printer-scan').addEventListener('click', () => printer.connectBle().catch(e => toast(e.message)));
+
+/** Lets the user pick one of the phone's paired (bonded) printers for the fast SPP path. */
+async function openSppChooser() {
+  const devices = await listBonded();
+  if (!devices.length) {
+    toast('No paired Bluetooth devices — pair the printer in Android settings first');
+    return;
+  }
+  const body = h('div', {});
+  for (const d of devices) {
+    body.append(h('button', {
+      class: 'set-row tappable', style: 'width:100%;text-align:left;border-radius:0',
+      onclick: () => {
+        closeModal();
+        printer.connectSppDevice(d).then(
+          () => toast(`Connected to ${d.name || d.address}`),
+          (e) => toast(e.message));
+      }
+    },
+      h('div', { class: 'grow' },
+        h('div', { class: 'name' }, d.name || d.address),
+        h('div', { class: 'val' }, 'Classic Bluetooth · fast')),
+      h('div', { class: 'val' }, '→')));
+  }
+  modal({ title: 'Paired printers', body, confirmText: null, cancelText: 'Close' });
+}
 /* ═══ Home wiring ═══════════════════════════════════════════ */
 
 $('#btn-list').addEventListener('click', () => { buildTemplates(); show('templates'); });

@@ -1,17 +1,24 @@
 /* ═══════════════════════════════════════════════════════════
    Thermal printer transport.
    ESC/POS raster + TSPL fallback, vendor battery/shutdown commands,
-   BLE ff00 service and classic SPP transports.
+   BLE ff00 service, classic SPP (Android native) and Web Serial.
 
    Browser mapping (iOS Safari / iPadOS):
      • Web Bluetooth  -> BLE GATT (ff00 service, ff02/ff03 notify)
      • Web Serial     -> USB / RFCOMM-classic bridges
      • Bluetooth LE RFCOMM (SPP) is NOT exposed by Safari, so classic
-       SPP needs the Web Serial path or a hardware bridge.
+       SPP needs the native Android build or a hardware bridge.
+
+   Android native build:
+     • Web Bluetooth  -> BLE GATT via the bluetooth-le plugin
+     • Classic SPP    -> RFCOMM socket via SppPrinterPlugin (fast path:
+       512-byte writes, like the reference Android apps)
 
    Command bytes follow the published ESC/POS and TSPL command sets and
    the conventions these printer families use in the field.
    ═══════════════════════════════════════════════════════════ */
+
+import * as spp from './spp-capacitor.js';
 
 /* ── BLE UUIDs (vendor ff00 profile) ──────────────────────── */
 export const BLE_SERVICE = '0000ff00-0000-1000-8000-00805f9b34fb';
@@ -684,6 +691,13 @@ export class PrinterService extends Emitter {
   async reconnectRemembered() {
     const r = this.remembered;
     if (!r) throw new Error('No printer remembered yet');
+    if (r.transport === 'spp') {
+      if (!spp.isSppAvailable()) {
+        throw new Error('Classic Bluetooth printing works in the Android app');
+      }
+      await this.connectSppDevice({ name: r.name, address: r.id });
+      return;
+    }
     if (r.transport === 'serial') {
       throw new Error('Use the USB / serial bridge to reconnect');
     }
@@ -973,6 +987,63 @@ export class PrinterService extends Emitter {
       : 'Connected — standard ESC/POS, vendor controls skipped');
   }
 
+  /* ── Classic Bluetooth SPP (Android native, fast path) ── */
+
+  /**
+   * Connects a bonded classic-Bluetooth printer over RFCOMM.  The BLE
+   * firmware of these printers is credit-paced at 20 bytes (~30 s per
+   * page); the classic SPP stack takes 512-byte chunks — the fast path
+   * the Android reference apps use.  iOS cannot open RFCOMM sockets.
+   * @param {{name?: string, address: string}} device a bonded device
+   */
+  async connectSppDevice(device) {
+    if (!device?.address) throw new Error('No printer address given');
+    this.deviceName = device.name || 'Classic printer';
+    this.transport = 'spp';
+    this._sppAddress = device.address;
+    this._userDisconnect = false;
+    this.isVendorPrinter = isVendorCommandPrinter(this.deviceName);
+    try {
+      await spp.connect(device.address);
+      if (this._sppUnsub) for (const fn of this._sppUnsub) { try { fn(); } catch (_) {} }
+      this._sppUnsub = [
+        spp.onData((bytes) => this._onVendorData(bytes)),
+        spp.onDisconnect(() => this._handleSppDrop())
+      ];
+      this._bleChunkSize = 512;
+      this._writeDelayMs = 8;
+      this._preferNoResponse = true;
+      this._flowSeen = false;
+      this._awaitingCredit = false;
+      this._reconnectAttempts = 0;
+      this._remember(device.address, 'spp');
+      this._setState('connected', `Connected to ${this.deviceName}`);
+      this._afterConnect();
+    } catch (err) {
+      this._sppAddress = null;
+      this._setState('disconnected', err.message || 'Connection failed');
+      throw err;
+    }
+  }
+
+  _handleSppDrop() {
+    if (this._userDisconnect || this.transport !== 'spp') return;
+    this.transport = null;
+    this._sppAddress = null;
+    if (this._sppUnsub) for (const fn of this._sppUnsub) { try { fn(); } catch (_) {} }
+    this._sppUnsub = null;
+    this._queue.length = 0;
+    this._job = null;
+    this._jobOffset = 0;
+    this._setState('disconnected', 'Printer disconnected');
+    this.emit('status', 'Classic Bluetooth connection dropped — tap Reconnect');
+  }
+
+  /** Single socket write, overridable in tests. */
+  async _writeSpp(chunk) {
+    await spp.writeHex(spp.toHex(chunk));
+  }
+
   /* ── Web Serial (USB / classic bridges) ─────────────────── */
 
   async connectSerial() {
@@ -1107,7 +1178,7 @@ export class PrinterService extends Emitter {
   }
 
   _chunkSize() {
-    if (this.transport === 'serial') return 512;
+    if (this.transport === 'serial' || this.transport === 'spp') return 512;
 
     // Hard cap at 20 bytes for BLE.  This is not conservatism — the
     // printer's BLE firmware only buffers about 20 bytes between credit
@@ -1135,6 +1206,8 @@ export class PrinterService extends Emitter {
 
         if (this.transport === 'serial') {
           await this._writer.write(chunk);
+        } else if (this.transport === 'spp') {
+          await this._writeSpp(chunk);
         } else {
           try {
             await this._writeGatt(chunk);
@@ -1319,6 +1392,12 @@ export class PrinterService extends Emitter {
     if (this._reconnectTimer) { clearTimeout(this._reconnectTimer); this._reconnectTimer = 0; }
     this._reconnectAttempts = 0;
     this._keepReading = false;
+    if (this.transport === 'spp') {
+      try { await spp.disconnect(); } catch (_) {}
+      if (this._sppUnsub) for (const fn of this._sppUnsub) { try { fn(); } catch (_) {} }
+      this._sppUnsub = null;
+      this._sppAddress = null;
+    }
     try { this._reader?.cancel(); } catch (_) {}
     try { this._writer?.releaseLock(); } catch (_) {}
     try { await this._port?.close(); } catch (_) {}

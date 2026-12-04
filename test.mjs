@@ -1139,6 +1139,35 @@ try {
   console.log(reconnectWired
     ? '✅ BLE drops trigger a quiet reconnect'
     : '❌ no automatic reconnect after gattserverdisconnected');
+
+  // ── Classic Bluetooth SPP (Android fast path) ────────────
+  //
+  // The BLE firmware is credit-paced at 20 bytes; the classic SPP stack
+  // takes 512-byte chunks — this is what makes the Android reference apps
+  // print at full speed.  iOS cannot open RFCOMM sockets.
+  const sppSvc = new p.PrinterService();
+  sppSvc.transport = 'spp';
+  sppSvc.state = 'connected';
+  sppSvc.deviceName = 'SEZNIK NEXA POCKET';
+  sppSvc._writeDelayMs = 0;
+  const sppWrites = [];
+  sppSvc._writeSpp = async (chunk) => { sppWrites.push(Uint8Array.from(chunk)); };
+  sppSvc.printImage(blank(576, 40));
+  await new Promise(r => setTimeout(r, 200));
+  const sppMax = Math.max(...sppWrites.map(w => w.length), 0);
+  console.log(sppMax === 512 && sppWrites.length === 6
+    ? `✅ classic SPP prints at 512-byte chunks (${sppWrites.length} writes)`
+    : `❌ SPP chunking wrong (${sppMax} B, ${sppWrites.length} writes)`);
+
+  const sppJob = new Uint8Array(sppWrites.reduce((a, w) => a + w.length, 0));
+  let so = 0;
+  for (const w of sppWrites) { sppJob.set(w, so); so += w.length; }
+  const sppFramed = sppJob[0] === 0x10 && sppJob[1] === 0xFF &&
+    sppJob[17] === 0x10 && sppJob[18] === 0xFF && sppJob[19] === 0xF1 &&
+    sppJob[sppJob.length - 1] === 0x45;
+  console.log(sppFramed
+    ? '✅ the SPP fast path uses the same vendor job framing as BLE'
+    : '❌ SPP path is missing the vendor job framing');
 } catch (e) {
   console.log('❌ Print transport test failed:', e.message);
 }

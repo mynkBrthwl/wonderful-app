@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Wonderful App</string>
+    <string name="title_activity_main">Wonderful App</string>
+    <string name="package_name">me.barthwal.wonderfulapp</string>
+    <string name="custom_url_scheme">me.barthwal.wonderfulapp</string>
+</resources>

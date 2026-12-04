@@ -1,5 +1,5 @@
 {
-  "appId": "com.yourname.wonderfulapp",
+  "appId": "me.barthwal.wonderfulapp",
   "appName": "Wonderful App",
   "webDir": "www",
   "server": {
