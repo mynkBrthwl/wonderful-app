@@ -141,11 +141,15 @@ For reverse engineering analysis and screenshot comparison:
     reports peripherals that advertise the requested service, so filtering by
     `ff00` hid every printer on a different service UUID. The native picker
     now lists every nearby device.
-  - Write pacing: adaptive BLE chunks (120 B on Android, 40 B on iOS; up to
-    512 B serial) with a short gap, and automatic fallback to 20 B if a link
-    rejects a larger write
+  - Write pacing: adaptive BLE chunks (64 B on Android, 40 B on iOS for a
+    standard 2-inch head; 120 B for known vendor families; 20 B for 203 dpi
+    compact printers; up to 512 B serial) with a short gap, and automatic
+    fallback to 20 B if a link rejects a larger write
   - Drops mid-print halve the chunk size and double the gap before the quiet
     automatic reconnect, so a slow iOS controller is not overflowed again
+  - The `GS V` cut command is **opt-in** and off by default: pocket printers
+    have no cutter, and some firmware treats those bytes as a reset when a
+    page is sent.
   - Duplicate print suppression keys each page by template + values + hand
     settings (with a coarse image fallback for freehand/photo prints), so
     iOS/Bluefy cannot reprint the same prediction

@@ -178,6 +178,8 @@ class NativeCharacteristic {
       indicate: !!p.indicate,
       broadcast: !!p.broadcast
     };
+    // Expose maxValueLength for Web Bluetooth compatibility
+    this.maxValueLength = raw.maxValueLength || 512; // Default to 512 for safety
     this._listeners = new Set();
     this._notifying = false;
   }

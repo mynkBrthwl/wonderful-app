@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Export Handwriting</title>
+    <style>
+        body { font-family: sans-serif; margin: 20px; }
+        .success { color: green; }
+        .error { color: red; }
+        .info { color: blue; }
+        button { padding: 10px; margin: 5px; }
+    </style>
+</head>
+<body>
+    <h1>Export Wonderful App Handwriting</h1>
+    
+    <div id="status">Checking for handwriting data...</div>
+    
+    <div id="result" style="margin: 20px 0;"></div>
+    
+    <button onclick="exportHandwriting()" style="display:none;" id="exportBtn">Export Handwriting</button>
+    
+    <script>
+        function checkHandwriting() {
+            try {
+                const data = localStorage.getItem('wonderfulapp.hands.v1');
+                if (data) {
+                    const jsonData = JSON.parse(data);
+                    const customHands = jsonData.hands.filter(h => !h.builtin);
+                    
+                    if (customHands.length > 0) {
+                        document.getElementById('status').innerHTML = 
+                            '<span class="success">✅ Found custom handwriting!</span>';
+                        document.getElementById('exportBtn').style.display = 'block';
+                        
+                        let resultHtml = '<h3>Custom Handwriting Found:</h3>';
+                        customHands.forEach(hand => {
+                            resultHtml += `
+                                <div style="border:1px solid #ccc; padding:10px; margin:5px;">
+                                    <strong>${hand.name}</strong><br>
+                                    ID: ${hand.id}<br>
+                                    Characters: ${Object.keys(hand.chars || {}).length}
+                                </div>
+                            `;
+                        });
+                        document.getElementById('result').innerHTML = resultHtml;
+                    } else {
+                        document.getElementById('status').innerHTML = 
+                            '<span class="error">❌ No custom handwriting found.</span>';
+                        document.getElementById('result').innerHTML = 
+                            'Please record handwriting first at <a href="http://localhost:8080" target="_blank">http://localhost:8080</a>';
+                    }
+                } else {
+                    document.getElementById('status').innerHTML = 
+                        '<span class="error">❌ No handwriting data found.</span>';
+                    document.getElementById('result').innerHTML = 
+                        'Please record handwriting first at <a href="http://localhost:8080" target="_blank">http://localhost:8080</a>';
+                }
+            } catch (error) {
+                document.getElementById('status').innerHTML = 
+                    `<span class="error">❌ Error: ${error.message}</span>`;
+                document.getElementById('result').innerHTML = 
+                    'Make sure you are accessing this from the same domain as the Wonderful App';
+            }
+        }
+        
+        function exportHandwriting() {
+            try {
+                const data = localStorage.getItem('wonderfulapp.hands.v1');
+                if (data) {
+                    const jsonData = JSON.parse(data);
+                    const blob = new Blob([JSON.stringify(jsonData, null, 2)], {type: 'application/json'});
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = 'wonderfulapp-handwriting.json';
+                    a.click();
+                    URL.revokeObjectURL(url);
+                    
+                    document.getElementById('status').innerHTML += 
+                        '<br><span class="success">✅ Download started!</span>';
+                }
+            } catch (error) {
+                document.getElementById('status').innerHTML = 
+                    `<span class="error">❌ Export error: ${error.message}</span>`;
+            }
+        }
+        
+        // Check on page load
+        checkHandwriting();
+    </script>
+</body>
+</html>

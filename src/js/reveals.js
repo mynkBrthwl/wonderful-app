@@ -9,7 +9,7 @@
 
 import { PAPER } from './templates.js';
 import {
-  drawHandText, getHand, getActiveHandId
+  drawHandText, measureHand, getHand, getActiveHandId
 } from './handwriting.js';
 
 /* ── Deterministic wobble ────────────────────────────────── */
@@ -175,9 +175,14 @@ export function renderMagicSquare(tpl, total, opts = {}) {
   const orientation = opts.orientation ?? Math.floor(Math.random() * 8);
   const grid = magicSquare(n, orientation);
 
-  const side = Math.min(W * 0.84, H * 0.64);
+  // Larger totals produce 3- (sometimes 4-) digit cells.  Give those numbers
+  // a slightly larger grid so they are not squeezed, then shrink the digits a
+  // little inside the cell so a wide recorded hand still fits.
+  const digits = Math.max(...grid.flat()).toString().length;
+  const grow = digits >= 3 ? 1 : 0;
+  const side = Math.min(W * (0.84 + grow * 0.045), H * (0.64 + grow * 0.075));
   const left = (W - side) / 2;
-  const top = Math.max(58 * scale, (H - side) / 2 + 12 * scale);
+  const top = Math.max(54 * scale, (H - side) / 2 + 10 * scale);
   const cell = side / 4;
   // Same stroke weight as the digits: pen width × digit size.
   const gridWidth = style.hand
@@ -190,24 +195,24 @@ export function renderMagicSquare(tpl, total, opts = {}) {
   const rnd = mulberry32(0x51A7 + n * 31 + orientation * 7);
   ctx.save();
   ctx.translate(W / 2, H / 2);
-  ctx.rotate((rnd() - 0.5) * 0.014);
+  ctx.rotate((rnd() - 0.5) * 0.024);
   ctx.translate(-W / 2, -H / 2);
   for (let i = 0; i <= 4; i++) {
     const p = i / 4;
-    const jitter = () => (rnd() - 0.5) * 1.8 * scale;
+    const jitter = () => (rnd() - 0.5) * 2.8 * scale;
     // Each line overhangs the grid by a random amount, so no two ruled
     // lines end at the same distance past the corners.
-    const overhang = () => (3 + rnd() * 6) * scale;
+    const overhang = () => (2 + rnd() * 9) * scale;
     drawPencilLine(ctx, left + jitter(), top + side * p + jitter(),
       left + side + jitter(), top + side * p + jitter(), rnd, {
-        scale, ink: style.ink, width: gridWidth,
-        wobble: 1.1 * scale, alpha: 0.92 + rnd() * 0.08,
+        scale, ink: style.ink, width: gridWidth * (0.88 + rnd() * 0.24),
+        wobble: 1.9 * scale, alpha: 0.86 + rnd() * 0.14,
         extend: overhang()
       });
     drawPencilLine(ctx, left + side * p + jitter(), top + jitter(),
       left + side * p + jitter(), top + side + jitter(), rnd, {
-        scale, ink: style.ink, width: gridWidth,
-        wobble: 1.1 * scale, alpha: 0.92 + rnd() * 0.08,
+        scale, ink: style.ink, width: gridWidth * (0.88 + rnd() * 0.24),
+        wobble: 1.9 * scale, alpha: 0.86 + rnd() * 0.14,
         extend: overhang()
       });
   }
@@ -215,13 +220,25 @@ export function renderMagicSquare(tpl, total, opts = {}) {
   for (let r = 0; r < 4; r++) {
     for (let c = 0; c < 4; c++) {
       const value = String(grid[r][c]);
-      const cx = left + cell * (c + 0.5) + (rnd() - 0.5) * cell * 0.05;
-      const cy = top + cell * (r + 0.5) + (rnd() - 0.5) * cell * 0.05;
-      const size = cell * (0.39 + rnd() * 0.07);
+      const cx = left + cell * (c + 0.5) + (rnd() - 0.5) * cell * 0.075;
+      const cy = top + cell * (r + 0.5) + (rnd() - 0.5) * cell * 0.075;
+      const baseSize = cell * (0.39 + rnd() * 0.07);
+      // Measure the actual value in this hand and shrink only when it would
+      // otherwise run into the next cell.  This keeps single digits large
+      // and lets 3- and 4-digit cells grow without overlapping.
+      let size = baseSize;
+      if (style.hand) {
+        const room = cell * 0.84;
+        const measured = measureHand(value, baseSize, {
+          hand: style.hand,
+          scale: style.scale
+        });
+        if (measured.width > room) size = baseSize * (room / measured.width);
+      }
       if (style.hand) {
         ctx.save();
         ctx.translate(cx, cy);
-        ctx.rotate((rnd() - 0.5) * 0.045);
+        ctx.rotate((rnd() - 0.5) * 0.085);
         drawHandText(ctx, value, 0, size * 0.42, {
           ...style,
           size,
@@ -246,70 +263,103 @@ export function renderMagicSquare(tpl, total, opts = {}) {
 
 /* ── Analog clock renderer ───────────────────────────────── */
 
-/** Single pencil circle with a small gap/overlap and radius drift. */
+/**
+ * Single pencil circle: deliberately imperfect.
+ *
+ * The radius drifts with a slow, hand-like wobble and the whole ring is a
+ * little elliptical and tilted, so it never reads as a compass-drawn circle.
+ * The stroke width breathes along the ring as if the pencil pressure changed.
+ */
 function drawHandCircle(ctx, cx, cy, radius, rnd, scale, ink, width) {
-  const steps = 180;
-  const start = -90 + (rnd() - 0.5) * 2.5;
-  const sweep = 360 + (rnd() - 0.5) * 5.5;
+  const steps = 220;
+  const start = -90 + (rnd() - 0.5) * 5;
+  const sweep = 360 + (rnd() - 0.5) * 9;
   const phase = rnd() * Math.PI * 2;
+  const tilt = (rnd() - 0.5) * 0.06;
+  const squash = 1 + (rnd() - 0.5) * 0.035;
+  const wobbleAmp = 0.014 + rnd() * 0.010;
+  const ct = Math.cos(tilt);
+  const st = Math.sin(tilt);
+
   ctx.save();
   ctx.strokeStyle = ink;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
-  ctx.globalAlpha = 0.92 + rnd() * 0.08;
   ctx.lineWidth = width;
+  ctx.globalAlpha = 0.9 + rnd() * 0.1;
   ctx.beginPath();
+  const pts = [];
   for (let i = 0; i <= steps; i++) {
     const t = i / steps;
     const a = ((start + sweep * t) * Math.PI) / 180;
-    const rr = radius * (1 + Math.sin(a * 3 + phase) * 0.003 +
-      (rnd() - 0.5) * 0.006);
-    const x = cx + Math.cos(a) * rr;
-    const y = cy + Math.sin(a) * rr;
+    const rr = radius * (1 +
+      Math.sin(a * 2 + phase) * wobbleAmp +
+      Math.sin(a * 5 + phase * 1.7) * wobbleAmp * 0.45 +
+      (rnd() - 0.5) * 0.010);
+    let x = Math.cos(a) * rr;
+    let y = Math.sin(a) * rr * squash;
+    const rx = x * ct - y * st;
+    const ry = x * st + y * ct;
+    x = cx + rx;
+    y = cy + ry;
+    pts.push([x, y]);
     if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  }
+  ctx.stroke();
+
+  // A second, lighter pass over part of the ring: the pencil went round more
+  // than once, which is exactly what makes a sketched circle look human.
+  const from = Math.floor(steps * (0.12 + rnd() * 0.2));
+  const to = Math.floor(steps * (0.55 + rnd() * 0.28));
+  ctx.globalAlpha = 0.22 + rnd() * 0.16;
+  ctx.lineWidth = width * (0.8 + rnd() * 0.3);
+  ctx.beginPath();
+  for (let i = from; i <= to; i++) {
+    if (i === from) ctx.moveTo(pts[i][0], pts[i][1]);
+    else ctx.lineTo(pts[i][0], pts[i][1]);
   }
   ctx.stroke();
   ctx.restore();
 }
 
-/** Three-segment hand with a tail behind the centre and tapered width. */
-function bentHand(ctx, cx, cy, degrees, length, width, seed, ink, scale) {
+/**
+ * One continuous clock hand.
+ *
+ * The hand is a single pen stroke: a gentle bow, a short tail behind the
+ * centre and a constant width equal to the digit stroke, so the hands and the
+ * numbers look like they came from the same pencil.  The tip is only very
+ * slightly rounded off, not a separate tapered segment.
+ */
+function drawClockHand(ctx, cx, cy, degrees, length, width, seed, ink, scale) {
   const rnd = mulberry32(Math.floor(seed * 100000) >>> 0);
   const a = (degrees * Math.PI) / 180;
   const ux = Math.cos(a);
   const uy = Math.sin(a);
   const nx = -uy;
   const ny = ux;
-  const tail = (2.5 + rnd() * 4) * scale;
+  const tail = (2 + rnd() * 4) * scale;
+  const tipLen = length * (0.96 + rnd() * 0.06);
   const sx = cx - ux * tail;
   const sy = cy - uy * tail;
-  const tipLen = length * (0.96 + rnd() * 0.06);
   const tipx = cx + ux * tipLen;
   const tipy = cy + uy * tipLen;
-  const t1 = 0.30 + rnd() * 0.08;
-  const t2 = 0.66 + rnd() * 0.08;
-  const b1 = (rnd() - 0.5) * length * 0.045;
-  const b2 = (rnd() - 0.5) * length * 0.035;
-  const p1x = cx + ux * length * t1 + nx * b1;
-  const p1y = cy + uy * length * t1 + ny * b1;
-  const p2x = cx + ux * length * t2 + nx * b2;
-  const p2y = cy + uy * length * t2 + ny * b2;
-  const segments = [
-    [sx, sy, p1x, p1y, width],
-    [p1x, p1y, p2x, p2y, width * 0.82],
-    [p2x, p2y, tipx, tipy, width * 0.60]
-  ];
+  const bow = (rnd() - 0.5) * length * 0.05;
+  const steps = 22;
+
   ctx.save();
   ctx.strokeStyle = ink;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
-  for (const [x1, y1, x2, y2, w] of segments) {
-    ctx.lineWidth = w;
-    ctx.beginPath();
-    ctx.moveTo(x1, y1);
-    ctx.lineTo(x2, y2);
-    ctx.stroke();
+  ctx.lineWidth = width;
+  ctx.beginPath();
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const curve = Math.sin(t * Math.PI) * bow;
+    const x = sx + (tipx - sx) * t + nx * curve;
+    const y = sy + (tipy - sy) * t + ny * curve;
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
   }
+  ctx.stroke();
   ctx.restore();
 }
 
@@ -400,21 +450,25 @@ export function renderClock(tpl, hour, minute, opts = {}) {
     }
   }
 
-  // Tapered, slightly bent hands with a small tail behind the centre.
-  bentHand(ctx, cx, cy, (h % 12) * 30 + m * 0.5 - 90,
-    radius * 0.45, 10.5 * scale, h + m * 0.01, style.ink, scale);
-  bentHand(ctx, cx, cy, m * 6 - 90,
-    radius * 0.60, 7 * scale, h * 0.5 + m, style.ink, scale);
+  // Two hands, each a single continuous stroke.  `circleWidth` is the pen
+  // width at the digits' x-height; the glyph renderer thickens that by
+  // pressure (~1.25× on average), so match it here instead of drawing the
+  // hands as thin printed lines.
+  const handWidth = circleWidth * 1.25;
+  drawClockHand(ctx, cx, cy, (h % 12) * 30 + m * 0.5 - 90,
+    radius * 0.45, handWidth, h + m * 0.01, style.ink, scale);
+  drawClockHand(ctx, cx, cy, m * 6 - 90,
+    radius * 0.60, handWidth, h * 0.5 + m, style.ink, scale);
 
-  // Irregular ink blob at the centre.
+  // Irregular ink blob at the centre, sized like the pen rather than a dot.
   for (let i = 0; i < 3; i++) {
     ctx.save();
     ctx.fillStyle = style.ink;
     ctx.globalAlpha = 0.9 - i * 0.22;
     ctx.beginPath();
-    ctx.arc(cx + (rnd() - 0.5) * 2.5 * scale,
-      cy + (rnd() - 0.5) * 2.5 * scale,
-      (6.5 + rnd() * 2) * scale, 0, Math.PI * 2);
+    ctx.arc(cx + (rnd() - 0.5) * 2 * scale,
+      cy + (rnd() - 0.5) * 2 * scale,
+      handWidth * (1.1 + rnd() * 0.45), 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
   }

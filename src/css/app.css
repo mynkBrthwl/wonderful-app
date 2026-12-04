@@ -287,6 +287,16 @@ input, textarea, select { font: inherit; color: inherit; }
 }
 .set-card { margin: 0 calc(var(--safe-l) + 12px) 0 calc(var(--safe-r) + 12px); border-radius: var(--radius); overflow: hidden; }
 
+/* Live handwriting sample in Settings */
+.hand-settings-preview {
+  margin: 10px calc(var(--safe-l) + 12px) 0 calc(var(--safe-r) + 12px);
+  border-radius: var(--radius);
+  border: 1px solid var(--hairline);
+  background: #fff;
+  overflow: hidden;
+}
+.hand-settings-sample { display: block; width: 100%; height: auto; }
+
 /* Magic Square / Clock mode inputs and previews */
 .field.reveal-input {
   min-height: 0; padding: 12px;

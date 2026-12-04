@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Test Handwriting Access</title>
+    <style>
+        body { font-family: sans-serif; max-width: 800px; margin: 0 auto; padding: 20px; }
+        .test { padding: 15px; margin: 10px 0; border-radius: 5px; }
+        .success { background: #d4edda; color: #155724; }
+        .warning { background: #fff3cd; color: #856404; }
+        .error { background: #f8d7da; color: #721c24; }
+        button { padding: 10px 15px; margin: 5px; border: none; border-radius: 4px; cursor: pointer; }
+        .primary { background: #007bff; color: white; }
+        .secondary { background: #6c757d; color: white; }
+    </style>
+</head>
+<body>
+    <h1>Handwriting Recorder Access Test</h1>
+    
+    <div class="test" id="server-test">
+        <h3>Server Connection Test</h3>
+        <p>Testing connection to Wonderful App server...</p>
+    </div>
+    
+    <div class="test" id="browser-test">
+        <h3>Browser Capabilities Test</h3>
+        <p>Checking browser support for handwriting recording...</p>
+    </div>
+    
+    <div class="test" id="next-steps">
+        <h3>Next Steps</h3>
+        <div id="steps-content">
+            <p>Waiting for test results...</p>
+        </div>
+    </div>
+    
+    <script>
+        // Test server connection
+        async function testServer() {
+            const serverTest = document.getElementById('server-test');
+            try {
+                const response = await fetch('http://localhost:8080/');
+                if (response.ok) {
+                    serverTest.innerHTML = `
+                        <h3>✅ Server Connection Test</h3>
+                        <p>Wonderful App server is running on http://localhost:8080</p>
+                        <p>Status: <strong>Connected successfully</strong></p>
+                    `;
+                    serverTest.className = 'test success';
+                    return true;
+                }
+            } catch (error) {
+                serverTest.innerHTML = `
+                    <h3>❌ Server Connection Test</h3>
+                    <p>Cannot connect to http://localhost:8080</p>
+                    <p>Error: ${error.message}</p>
+                    <p>Make sure the server is running: <code>node serve.js</code></p>
+                `;
+                serverTest.className = 'test error';
+                return false;
+            }
+        }
+        
+        // Test browser capabilities
+        function testBrowser() {
+            const browserTest = document.getElementById('browser-test');
+            const features = {
+                pointerEvents: !!window.PointerEvent,
+                touchEvents: 'ontouchstart' in window,
+                localStorage: !!window.localStorage,
+                fetch: !!window.fetch
+            };
+            
+            const supported = Object.values(features).every(Boolean);
+            
+            browserTest.innerHTML = `
+                <h3>${supported ? '✅' : '⚠️'} Browser Capabilities Test</h3>
+                <p>Pointer Events: ${features.pointerEvents ? '✅ Supported' : '❌ Not supported'}</p>
+                <p>Touch Events: ${features.touchEvents ? '✅ Supported' : '⚠️ Limited'}</p>
+                <p>Local Storage: ${features.localStorage ? '✅ Supported' : '❌ Not supported'}</p>
+                <p>Fetch API: ${features.fetch ? '✅ Supported' : '❌ Not supported'}</p>
+                ${!features.pointerEvents ? '<p><strong>Tip:</strong> Use Chrome/Edge for best pen tablet support</p>' : ''}
+            `;
+            
+            browserTest.className = supported ? 'test success' : 'test warning';
+            return supported;
+        }
+        
+        // Run tests
+        async function runTests() {
+            const serverOk = await testServer();
+            const browserOk = testBrowser();
+            
+            const steps = document.getElementById('steps-content');
+            
+            if (serverOk) {
+                steps.innerHTML = `
+                    <p><strong>🎉 Ready to record handwriting!</strong></p>
+                    <ol>
+                        <li>Open <a href="http://localhost:8080" target="_blank">http://localhost:8080</a></li>
+                        <li>Click the gear icon ⚙️ (Settings)</li>
+                        <li>Scroll to "Handwriting" section</li>
+                        <li>Click "Record my handwriting"</li>
+                        <li>Connect your pen tablet and start writing!</li>
+                    </ol>
+                    <button class="primary" onclick="window.open('http://localhost:8080', '_blank')">
+                        Open Wonderful App
+                    </button>
+                `;
+            } else {
+                steps.innerHTML = `
+                    <p><strong>❌ Cannot access the app</strong></p>
+                    <p>Make sure the server is running:</p>
+                    <code>cd /home/barthwal/wonderful-app && node serve.js</code>
+                `;
+            }
+        }
+        
+        // Start tests
+        runTests();
+    </script>
+</body>
+</html>

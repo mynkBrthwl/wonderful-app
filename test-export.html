@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Test Handwriting Export</title>
+    <script>
+        function testExport() {
+            try {
+                // Try to access the Wonderful App's localStorage
+                const data = localStorage.getItem('wonderfulapp.hands.v1');
+                
+                if (data) {
+                    const parsed = JSON.parse(data);
+                    const customHands = parsed.hands.filter(h => !h.builtin);
+                    
+                    document.getElementById('result').innerHTML = `
+                        <h3>✅ Handwriting Data Found</h3>
+                        <p>Total hands: ${parsed.hands.length}</p>
+                        <p>Custom hands: ${customHands.length}</p>
+                        <p>Active hand: ${parsed.activeId}</p>
+                        ${customHands.map(hand => `
+                            <div style="background:#e3f2fd; padding:10px; margin:5px; border-radius:5px;">
+                                <strong>${hand.name}</strong><br>
+                                ID: ${hand.id}<br>
+                                Characters: ${Object.keys(hand.chars || {}).length}
+                            </div>
+                        `).join('')}
+                        <button onclick="exportData()">Export JSON</button>
+                    `;
+                } else {
+                    document.getElementById('result').innerHTML = `
+                        <h3>❌ No Handwriting Data</h3>
+                        <p>Please record handwriting first at <a href="http://localhost:8080" target="_blank">http://localhost:8080</a></p>
+                    `;
+                }
+            } catch (error) {
+                document.getElementById('result').innerHTML = `
+                    <h3>❌ Error</h3>
+                    <p>${error.message}</p>
+                    <p>Make sure you're accessing this from the same domain as the Wonderful App</p>
+                `;
+            }
+        }
+        
+        function exportData() {
+            const data = localStorage.getItem('wonderfulapp.hands.v1');
+            if (data) {
+                const blob = new Blob([data], { type: 'application/json' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = 'handwriting-export.json';
+                a.click();
+                URL.revokeObjectURL(url);
+            }
+        }
+    </script>
+</head>
+<body onload="testExport()">
+    <h1>Handwriting Export Test</h1>
+    <div id="result">Testing...</div>
+</body>
+</html>

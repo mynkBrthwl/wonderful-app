@@ -23,8 +23,9 @@
 import {
   BUILTIN_CHARS, BUILTIN_CHAR_LIST, CHAR_SETS, SPACE_ADV
 } from './hand-alphabet.js';
+import { PRELOADED_HAND } from './preloaded-handwriting.js';
 
-export { BUILTIN_CHARS, BUILTIN_CHAR_LIST, CHAR_SETS, SPACE_ADV };
+export { BUILTIN_CHARS, BUILTIN_CHAR_LIST, CHAR_SETS, SPACE_ADV, PRELOADED_HAND };
 
 /* ── Built-in hand ───────────────────────────────────────── */
 
@@ -36,6 +37,14 @@ export const BUILTIN_HAND = {
   spaceAdv: SPACE_ADV
 };
 
+/**
+ * The preloaded personal hand is the default on a fresh install so every
+ * build (web, Android, iOS) writes in the recorded handwriting immediately,
+ * with no recording step.  A user who explicitly picked another hand keeps
+ * that choice because their saved activeId wins.
+ */
+export const DEFAULT_HAND_ID = PRELOADED_HAND?.id || 'builtin';
+
 /* ── Storage ─────────────────────────────────────────────── */
 
 const KEY = 'wonderfulapp.hands.v1';
@@ -44,7 +53,7 @@ let _version = 0;
 
 function readState() {
   if (_cache) return _cache;
-  const fallback = { hands: [], activeId: 'builtin' };
+  const fallback = { hands: [], activeId: DEFAULT_HAND_ID };
   try {
     const raw = localStorage.getItem(KEY);
     if (!raw) { _cache = fallback; return _cache; }
@@ -56,7 +65,7 @@ function readState() {
             .map(h => ({ ...h, chars: sanitizeChars(h.chars || {}) }))
             .filter(h => Object.keys(h.chars).length)
         : [],
-      activeId: typeof parsed?.activeId === 'string' ? parsed.activeId : 'builtin'
+      activeId: typeof parsed?.activeId === 'string' ? parsed.activeId : DEFAULT_HAND_ID
     };
   } catch (_) {
     _cache = fallback;
@@ -81,17 +90,30 @@ function writeState(st) {
 
 export function listHands() {
   const st = readState();
-  return [BUILTIN_HAND, ...st.hands.filter(h => h && h.id !== 'builtin')];
+  const stored = st.hands
+    .filter(h => h && h.id !== 'builtin')
+    // A stored copy of the bundled hand is the same personal alphabet, just
+    // with any extra takes recorded on this device; mark it as preloaded so
+    // it is presented and protected like the bundled one.
+    .map(h => (PRELOADED_HAND && h.id === PRELOADED_HAND.id)
+      ? { ...h, preloaded: true }
+      : h);
+  // Expose the bundled copy only when no stored copy exists.
+  const storedIds = new Set(stored.map(h => h.id));
+  const preloaded = PRELOADED_HAND && !storedIds.has(PRELOADED_HAND.id)
+    ? [PRELOADED_HAND]
+    : [];
+  return [BUILTIN_HAND, ...preloaded, ...stored];
 }
 
 export function getHand(id) {
-  return listHands().find(h => h.id === id) || BUILTIN_HAND;
+  return listHands().find(h => h.id === id) || PRELOADED_HAND || BUILTIN_HAND;
 }
 
 export function getActiveHandId() {
   const st = readState();
   const exists = listHands().some(h => h.id === st.activeId);
-  return exists ? st.activeId : 'builtin';
+  return exists ? st.activeId : DEFAULT_HAND_ID;
 }
 
 export function setActiveHandId(id) {
@@ -114,16 +136,17 @@ export function saveHand(hand) {
 }
 
 export function deleteHand(id) {
-  if (id === 'builtin') return false;
+  if (id === 'builtin' || id === PRELOADED_HAND?.id) return false;
   const st = readState();
   writeState({
     hands: st.hands.filter(h => h.id !== id),
-    activeId: st.activeId === id ? 'builtin' : st.activeId
+    activeId: st.activeId === id ? DEFAULT_HAND_ID : st.activeId
   });
   return true;
 }
 
 export function renameHand(id, name) {
+  if (id === PRELOADED_HAND?.id) return false;
   const st = readState();
   const h = st.hands.find(x => x.id === id);
   if (!h) return false;
@@ -134,8 +157,14 @@ export function renameHand(id, name) {
 
 export function exportHand(id) {
   if (id === 'builtin') return null;
-  const h = readState().hands.find(x => x.id === id);
-  return h ? JSON.stringify(h, null, 2) : null;
+  const stored = readState().hands.find(x => x.id === id);
+  const h = stored || (PRELOADED_HAND && id === PRELOADED_HAND.id ? PRELOADED_HAND : null);
+  if (!h) return null;
+  // Export only the serialisable fields (the preloaded record also carries a
+  // `preloaded` flag that should not follow the file around).
+  return JSON.stringify({
+    id: h.id, name: h.name, chars: h.chars, spaceAdv: h.spaceAdv
+  }, null, 2);
 }
 
 /** Keeps only well-formed glyphs from an imported file. */
@@ -226,6 +255,61 @@ export function chaikin(pts, iters = 2) {
 }
 
 /**
+ * Removes duplicate points so the smoothing window is not biased by the
+ * dense pointer stream a pen tablet produces.
+ */
+function dedupePoints(pts) {
+  const out = [];
+  for (const q of pts) {
+    const prev = out[out.length - 1];
+    if (prev && Math.hypot(q[0] - prev[0], q[1] - prev[1]) < 1e-4) continue;
+    out.push(q);
+  }
+  return out.length ? out : pts;
+}
+
+/**
+ * Smooths a recorded stroke.
+ *
+ * Chaikin alone barely changes a pen-tablet stroke because the pointer stream
+ * is already dense.  A weighted moving average over the points is what removes
+ * the small tremor left by the hand/tablet, and Chaikin then rounds the
+ * remaining corners.  Turning Smoothing down keeps the raw tremor; turning it
+ * up produces a much cleaner line, so the setting has a visible effect.
+ *
+ * @param {Array<[number,number,number?]>} pts
+ * @param {number} amount 0 (raw) … 4 (very smooth)
+ */
+export function smoothStroke(pts, amount = 2) {
+  const a = Math.max(0, Math.min(4, Number(amount) || 0));
+  if (a <= 0 || pts.length < 3) return pts;
+  const src = dedupePoints(pts);
+  if (src.length < 3) return src;
+
+  // Weighted moving average.  The radius grows with the slider, but the
+  // endpoints stay anchored so the stroke still starts and ends where the
+  // pen did.
+  const radius = Math.max(1, Math.round(a * 1.35));
+  const averaged = src.map((q, i) => {
+    if (i === 0 || i === src.length - 1) return q;
+    let sx = 0, sy = 0, sp = 0, total = 0;
+    for (let k = -radius; k <= radius; k++) {
+      const j = i + k;
+      if (j < 0 || j >= src.length) continue;
+      const w = radius + 1 - Math.abs(k);
+      sx += src[j][0] * w;
+      sy += src[j][1] * w;
+      sp += (src[j][2] ?? 0.5) * w;
+      total += w;
+    }
+    return total ? [sx / total, sy / total, sp / total] : q;
+  });
+
+  const passes = Math.max(0, Math.min(3, Math.round(a)));
+  return passes ? chaikin(averaged, passes) : averaged;
+}
+
+/**
  * Draws one stroke with pressure-varying width.
  * @param {CanvasRenderingContext2D} ctx
  * @param {Array<[number,number,number?]>} pts  screen-space points
@@ -233,20 +317,25 @@ export function chaikin(pts, iters = 2) {
  */
 function strokeInk(ctx, pts, style) {
   if (!pts.length) return;
-  // Extra Chaikin passes round off the joins so thick strokes read as ink
-  // rather than a chain of pixel-sized segments.
+  // Smooth the recorded points first, then draw.  The smoothing slider
+  // controls both the moving average and the Chaikin rounding, so raising it
+  // visibly cleans up the pen's tremor instead of just subdividing the line.
   const passes = Math.max(0, Math.min(4, style.smooth ?? 2));
-  const sm = pts.length > 2 && passes > 0 ? chaikin(pts, passes) : pts;
+  const sm = pts.length > 2 && passes > 0 ? smoothStroke(pts, passes) : pts;
   const n = sm.length;
   const pen = style.pen;
   const rand = style.rand || (() => 0.5);
+  const phase = (sm[0][0] * 0.071 + sm[0][1] * 0.053) % (Math.PI * 2);
 
-  // Width profile: tapered ends, full pressure mid-stroke.
+  // Width profile: tapered ends, full pressure mid-stroke.  The wobble is
+  // low-frequency rather than a new random width on every point, which is
+  // what made thick strokes look grainy and metallic.
   const widths = sm.map((q, i) => {
     const t = n > 1 ? i / (n - 1) : 0.5;
     const taper = Math.min(1, Math.min(t, 1 - t) / 0.16);
     const press = q[2] ?? 0.5;
-    const wobble = 0.86 + rand() * 0.28;
+    const wobble = 0.97 + 0.05 * Math.sin(i * 0.19 + phase) +
+      (rand() - 0.5) * 0.035;
     return pen * (0.55 + 0.9 * press) * (0.55 + 0.45 * taper) * wobble;
   });
 
@@ -396,7 +485,7 @@ export function drawHandText(ctx, text, x, baselineY, opts = {}) {
                   : x;
 
     // Smooth low-frequency baseline drift across the line.
-    const drift = (wx) => jitter * size * 0.085 *
+    const drift = (wx) => jitter * size * 0.11 *
       (Math.sin(wx * 0.011 + driftSeed) * 0.62 + Math.sin(wx * 0.027 + driftSeed * 2.3) * 0.38);
 
     let penX = anchorX;
@@ -420,12 +509,14 @@ export function drawHandText(ctx, text, x, baselineY, opts = {}) {
         continue;
       }
 
-      // Per-instance variation.
-      const rot = (rand() - 0.5) * jitter * 0.10;
-      const sc = 1 + (rand() - 0.5) * jitter * 0.10;
-      const dy = (rand() - 0.5) * jitter * size * 0.055 + drift(penX);
-      const dx = (rand() - 0.5) * jitter * size * 0.030;
-      const slantJ = slant + (rand() - 0.5) * jitter * 0.05;
+      // Per-instance variation.  The ranges are deliberately wide enough
+      // that Neatness 0 (mechanical, even) and Neatness 100 (loose) are
+      // visibly different, while still looking like the same hand.
+      const rot = (rand() - 0.5) * jitter * 0.20;
+      const sc = 1 + (rand() - 0.5) * jitter * 0.16;
+      const dy = (rand() - 0.5) * jitter * size * 0.09 + drift(penX);
+      const dx = (rand() - 0.5) * jitter * size * 0.055;
+      const slantJ = slant + (rand() - 0.5) * jitter * 0.09;
       const tanS = Math.tan(slantJ);
       const cosR = Math.cos(rot), sinR = Math.sin(rot);
       const ox = penX + dx, oy = baseY + dy;
@@ -451,7 +542,7 @@ export function drawHandText(ctx, text, x, baselineY, opts = {}) {
       }
 
       penX += glyph.adv * size * sc + spacing +
-              (rand() - 0.5) * jitter * size * 0.05;
+              (rand() - 0.5) * jitter * size * 0.10;
     }
   });
 
@@ -489,6 +580,7 @@ export function renderHandSample(canvas, text, opts = {}) {
     jitter: opts.jitter ?? 0.35,
     slant: opts.slant ?? 0.14,
     pen: opts.pen ?? 0.10,
-    ink: '#111111'
+    smooth: opts.smooth ?? 2,
+    ink: opts.ink || '#111111'
   });
 }

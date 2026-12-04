@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { execSync } from 'child_process';
 import { fileURLToPath } from 'url';
@@ -23,6 +24,7 @@ const requiredFiles = [
   'src/js/gesture-recognizer.js',
   'src/js/handwriting.js',
   'src/js/hand-alphabet.js',
+  'src/js/preloaded-handwriting.js',
   'src/js/hand-capture.js',
   'src/js/ble-capacitor.js',
   'src/js/speech.js',
@@ -421,9 +423,17 @@ try {
   const bpr = (w + 7) >> 3;
   const framingOK = bytes[0] === 0x1b && bytes[1] === 0x40 &&
     bytes[2] === 0x1d && bytes[3] === 0x76 &&
-    bytes.length === 10 + bpr * h + 7 &&
-    bytes[bytes.length - 4] === 0x1d && bytes[bytes.length - 3] === 0x56;
-  console.log(framingOK ? '✅ ESC/POS raster framing (GS v 0 + GS V)' : '❌ ESC/POS raster framing');
+    bytes.length === 13 + bpr * h &&
+    bytes[bytes.length - 1] === 0x0A;
+  console.log(framingOK
+    ? '✅ ESC/POS raster framing (GS v 0 + feed, no cut by default)'
+    : '❌ ESC/POS raster framing');
+  const cutBytes = escposRaster({ width: w, height: h, data }, { cut: true });
+  const cutOK = cutBytes.length === 17 + bpr * h &&
+    cutBytes[cutBytes.length - 4] === 0x1d && cutBytes[cutBytes.length - 3] === 0x56;
+  console.log(cutOK
+    ? '✅ the cut command is opt-in (pocket printers cannot cut)'
+    : '❌ the cut command is not gated');
 
   // dithering: paper stays clean, ink is present
   const white = new Float32Array(w * h).fill(255);
@@ -452,6 +462,55 @@ try {
   console.log(setsProgressive
     ? `✅ character sets tiered (${new Set(CHAR_SETS.quick).size} / ${new Set(CHAR_SETS.standard).size} / ${new Set(CHAR_SETS.full).size})`
     : '❌ character sets are not tiered');
+
+  // The recorded personal hand must ship with the app so web, Android and
+  // iOS all write in it without a recording step.  Every glyph keeps the
+  // real takes recorded with "Add another way to write this".
+  const pre = hw.PRELOADED_HAND;
+  const preOK = pre && typeof pre.id === 'string' && pre.chars &&
+    Object.keys(pre.chars).length >= 70 &&
+    Object.values(pre.chars).every(v => Array.isArray(v) && v.length >= 2 &&
+      v.every(g => g.strokes?.length));
+  const preVariants = pre?.chars
+    ? Math.min(...Object.values(pre.chars).map(v => v.length))
+    : 0;
+  const preLoaded = hw.listHands().some(h => h.id === hw.PRELOADED_HAND.id);
+  const defaultPreloaded = hw.getActiveHandId() === hw.DEFAULT_HAND_ID &&
+    hw.DEFAULT_HAND_ID === hw.PRELOADED_HAND.id;
+  console.log(preOK && preLoaded && defaultPreloaded
+    ? `✅ recorded handwriting is preloaded on every build (${Object.keys(pre.chars).length} glyphs, ${preVariants}+ variants each)`
+    : '❌ preloaded handwriting is missing or incomplete');
+
+  // The preload generator must keep every real take recorded with
+  // "Add another way to write this", not just the first one.
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wonderful-preload-'));
+  try {
+    const fixture = path.join(tmpDir, 'takes.hand.json');
+    const take = (adv, y) => ({
+      adv,
+      strokes: [[[0, 0, 0.5], [0.5, y, 0.7], [1, 0, 0.5]]]
+    });
+    fs.writeFileSync(fixture, JSON.stringify({
+      id: 'hand_takes_test',
+      name: 'Takes Test',
+      chars: { A: [take(1.0, -1), take(1.1, -1.1), take(1.2, -0.9)] }
+    }));
+    const genOut = path.join(tmpDir, 'preload.mjs');
+    execSync(`node ${path.join(__dirname, 'tools/make-preload.mjs')} ${fixture} --out ${genOut}`, {
+      cwd: __dirname, stdio: 'pipe'
+    });
+    const genSrc = fs.readFileSync(genOut, 'utf8');
+    const rawMatch = genSrc.match(/const RAW = (\{.*\});/);
+    const raw = rawMatch ? JSON.parse(rawMatch[1]) : null;
+    const keptTakes = raw?.chars?.A?.length === 3;
+    console.log(keptTakes
+      ? '✅ preload generator keeps all 3 recorded takes as real variants'
+      : '❌ preload generator dropped recorded variants');
+  } catch (err) {
+    console.log('❌ preload generator test failed:', err.message);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 } catch (e) {
   console.log('❌ Handwriting pipeline test failed:', e.message);
 }
@@ -722,10 +781,12 @@ try {
     : '❌ reveal paper still full receipt length');
 
   const widthOk = p.MAX_PRINT_WIDTH === 608 &&
-    p.PRINT_WIDTH_CHOICES.length === 2 &&
-    p.PRINT_WIDTH_CHOICES[0] === 576 && p.PRINT_WIDTH_CHOICES[1] === 608;
+    p.PRINT_WIDTH_CHOICES.length === 3 &&
+    p.PRINT_WIDTH_CHOICES[0] === 384 &&
+    p.PRINT_WIDTH_CHOICES[1] === 576 && p.PRINT_WIDTH_CHOICES[2] === 608 &&
+    typeof p.isCompactHeadPrinter === 'function';
   console.log(widthOk
-    ? '✅ print widths stay inside the 2-inch head (576 / 608 dots)'
+    ? '✅ print widths stay inside the head (384 pocket / 576 / 608 dots)'
     : '❌ print width choices exceed the 2-inch head');
 
   // Downscale must be an exact area average, not a nearest-neighbour resize.
@@ -786,6 +847,56 @@ try {
   console.log(bpr === 76
     ? '✅ a saved 960-dot width is clamped to the 608-dot head'
     : `❌ width clamp wrong (${bpr * 8} dots)`);
+
+  // Seznik Nexa Pocket is a 304 dpi, 2-inch head: it must keep the full
+  // 576-dot page (72 bytes/row), not be treated as a 203 dpi 384-dot device.
+  const nexa = makePrinter(120);
+  nexa.svc.deviceName = 'SEZNIK NEXA POCKET';
+  nexa.svc.printWidthDots = 576;
+  const nexaBytes = [];
+  nexa.svc._writeChar.writeValueWithoutResponse = async (bytes) => {
+    nexaBytes.push(Uint8Array.from(bytes));
+  };
+  nexa.svc.printImage(blank(576, 10));
+  await new Promise(r => setTimeout(r, 120));
+  const nbpr = nexaBytes[0] ? nexaBytes[0][6] | (nexaBytes[0][7] << 8) : 0;
+  const nexaNotCompact = typeof p.isCompactHeadPrinter === 'function' &&
+    !p.isCompactHeadPrinter('SEZNIK NEXA POCKET') &&
+    !p.isCompactHeadPrinter('Nexa_7CA2');
+  console.log(nexaNotCompact && nbpr === 72
+    ? '✅ Seznik Nexa Pocket keeps its 576-dot / 304 dpi page (72 bytes/row)'
+    : `❌ Seznik Nexa width handling wrong (${nbpr * 8} dots)`);
+
+  // Only genuine 384-dot 203 dpi families are clamped.
+  const compactPrinter = makePrinter(120);
+  compactPrinter.svc.deviceName = 'PERIPAGE_A6';
+  compactPrinter.svc.printWidthDots = 576;
+  const compactBytes = [];
+  compactPrinter.svc._writeChar.writeValueWithoutResponse = async (bytes) => {
+    compactBytes.push(Uint8Array.from(bytes));
+  };
+  compactPrinter.svc.printImage(blank(576, 10));
+  await new Promise(r => setTimeout(r, 120));
+  const cbpr = compactBytes[0] ? compactBytes[0][6] | (compactBytes[0][7] << 8) : 0;
+  const compactFlag = p.isCompactHeadPrinter('PERIPAGE_A6') &&
+    p.isCompactHeadPrinter('MXW_Pocket') &&
+    !p.isCompactHeadPrinter('A80');
+  console.log(compactFlag && cbpr === 48
+    ? '✅ known 203 dpi pocket printers are driven at 384 dots (48 bytes/row)'
+    : `❌ compact head handling wrong (${cbpr * 8} dots)`);
+
+  // printText must also avoid the cut bytes unless the user opts in.
+  const textSvc = new p.PrinterService();
+  textSvc.state = 'connected';
+  textSvc.cutPaper = false;
+  let textBytes = null;
+  textSvc.send = (b) => { textBytes = Uint8Array.from(b); return true; };
+  textSvc.printText('hi');
+  const hasEscV = textBytes && textBytes.some((b, i) =>
+    b === 0x1d && textBytes[i + 1] === 0x56);
+  console.log(!hasEscV
+    ? '✅ plain text printing does not send a cut command'
+    : '❌ plain text printing still sends GS V');
 
   const dedup = makePrinter(180);
   const img = blank(576, 8);

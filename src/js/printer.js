@@ -68,13 +68,37 @@ export function transportForName(name = '') {
 }
 
 /**
- * Print-head widths in dots.  The head is 2 inches wide: at 304 dpi that is
- * 608 dots, and most 58 mm receipt paper exposes 576 usable dots.  Wider
- * choices are intentionally not offered because they would run past the head.
+ * Print-head widths in dots.
+ *
+ * Most 58 mm pocket printers use a 203 dpi head with 384 usable dots.  The
+ * 2-inch, 304 dpi heads used by some receipt printers expose 576 dots, and
+ * 608 dots is the full 2-inch head.  Sending a 576-dot raster to a 384-dot
+ * printer overruns its line buffer; cheap firmware reacts by resetting (the
+ * printer appears to switch itself off), so 384 is offered and is selected
+ * automatically for known compact models.
  */
-export const PRINT_WIDTH_CHOICES = [576, 608];
+export const PRINT_WIDTH_CHOICES = [384, 576, 608];
 export const DEFAULT_PRINT_WIDTH = 576;
 export const MAX_PRINT_WIDTH = 608;
+export const COMPACT_PRINT_WIDTH = 384;
+
+/**
+ * Pocket printers with a 203 dpi / 384-dot head.  The 576-dot default is
+ * wider than their line buffer, so they must be driven at 384 dots.
+ *
+ * Seznik/Nexa Pocket models are deliberately NOT listed: they have a
+ * 304 dpi, 2-inch head with 576 usable dots, so capping them at 384 would
+ * throw away a third of the page.
+ */
+export const COMPACT_HEAD_NAMES = [
+  'MXW', 'PERIPAGE', 'PAPERANG', 'PHOMEMO'
+];
+
+/** True when the advertised name is a 384-dot pocket printer family. */
+export function isCompactHeadPrinter(name = '') {
+  const up = String(name).toUpperCase();
+  return COMPACT_HEAD_NAMES.some(p => up.includes(p));
+}
 
 /** Raster threshold used when dithering is disabled. */
 const RASTER_THRESHOLD = 150;
@@ -214,7 +238,12 @@ export function escposRaster(img, opts = {}) {
   p += raster.length;
 
   out[p++] = 0x0A; out[p++] = 0x0A; out[p++] = 0x0A;   // feed
-  out[p++] = 0x1D; out[p++] = 0x56; out[p++] = 66; out[p++] = 3; // GS V 66 3
+  // A cut command is meaningless on a pocket printer without a cutter and
+  // some firmware mis-reads GS V as a reset/shutdown.  It is therefore
+  // opt-in: the default is feed-only so the page can be torn off by hand.
+  if (o.cut) {
+    out[p++] = 0x1D; out[p++] = 0x56; out[p++] = 66; out[p++] = 3; // GS V 66 3
+  }
   return out.subarray(0, p);
 }
 
@@ -402,6 +431,10 @@ export class PrinterService extends Emitter {
     this.printWidthDots = DEFAULT_PRINT_WIDTH;
     this.protocol = 'escpos';          // 'escpos' | 'tspl'
     this.labelWidthMm = 58;
+    // Cutting is opt-in.  A pocket printer has no cutter, and some firmware
+    // treats the GS V cut bytes as a reset (the printer powers off the moment
+    // a page is sent), so the default job is feed-only.
+    this.cutPaper = false;
     this.density = 2;
     this.printContrast = 1.25;
     this.printGamma = 1.15;
@@ -736,17 +769,30 @@ export class PrinterService extends Emitter {
       const withResp = !!(writeChar.properties?.write && writeChar.writeValueWithResponse);
       const ios = this._isIos();
       this._preferNoResponse = noResp;
+      
+      // Respect the characteristic's maximum value length to prevent printer crashes
+      const maxCharLength = writeChar.maxValueLength || 512;
+      
       if (noResp) {
         if (!this._paceAdapted) {
-          // 120 B / 4 ms ≈ 30 kB/s on Android (vs. 1.3 kB/s at 20 B / 15 ms);
-          // iOS gets a gentler stream because Bluefy's controller buffer is
-          // smaller.
-          this._bleChunkSize = ios ? 40 : 120;
-          this._writeDelayMs = ios ? 6 : 4;
+          // Pace below what the print head consumes, but fast enough that a
+          // 2-inch page does not crawl.  Only genuine 203 dpi / 384-dot
+          // pocket printers need the very small chunks.
+          const compact = isCompactHeadPrinter(this.deviceName);
+          if (compact) {
+            this._bleChunkSize = Math.min(maxCharLength, 20);
+            this._writeDelayMs = 8;
+          } else if (this.isVendorPrinter) {
+            this._bleChunkSize = Math.min(maxCharLength, ios ? 40 : 120);
+            this._writeDelayMs = 4;
+          } else {
+            this._bleChunkSize = Math.min(maxCharLength, ios ? 40 : 64);
+            this._writeDelayMs = 5;
+          }
         }
       } else {
-        this._bleChunkSize = 20;
-        this._writeDelayMs = withResp ? 0 : 6; // awaiting a response already paces
+        this._bleChunkSize = Math.min(maxCharLength, 20);
+        this._writeDelayMs = withResp ? 2 : 8; // awaiting a response already paces
       }
 
       this._reconnectAttempts = 0;
@@ -772,30 +818,17 @@ export class PrinterService extends Emitter {
   /**
    * Runs the printer's own housekeeping after a connect.
    *
-   * Nothing here may switch the printer off.  The `10 FF 12 xx xx` bytes
-   * set the auto power-off timer on the reference firmware, but on a
-   * printer that does not know the protocol they are read as a shutdown
-   * command and the printer dies on connect.  The timer is therefore
-   * only ever set when the user explicitly asks for it in Settings, and
-   * a value of 0 (never power off) is never written.
+   * Nothing here may switch the printer off, so the app deliberately sends
+   * NO vendor `10 FF` control bytes on connect.  Those bytes (auto power-off,
+   * density, battery) are proprietary to the reference firmware; on a
+   * printer that does not know the protocol they are read as a shutdown and
+   * the printer dies the moment it connects.  Even on a known vendor family
+   * they are only sent after an explicit user action in Printer / Settings.
    */
   _afterConnect() {
-    // Let the printer finish its own connect housekeeping before commands.
-    setTimeout(() => {
-      if (!this.connected) return;
-      // The 10 FF xx vendor commands are only understood by the reference
-      // printer families (matched on the name). On any other BLE printer
-      // they can be interpreted as a shutdown (the printer powers off), so
-      // send nothing in that case.
-      if (!this.isVendorPrinter) return;
-      // Only write the auto power-off when the user set a real timer.
-      // 0 means "never", and writing it is pointless and risky.
-      if (Number.isFinite(this.autoShutMinutes) && this.autoShutMinutes > 0) {
-        this.send(setShutTime(this.autoShutMinutes));
-      }
-      if (Number.isFinite(this.density)) this.send(setDensity(this.density));
-      setTimeout(() => { if (this.connected) this.send(batteryQuery()); }, 400);
-    }, 120);
+    this.emit('status', this.isVendorPrinter
+      ? 'Connected — ready to print'
+      : 'Connected — standard ESC/POS, vendor controls skipped');
   }
 
   /* ── Web Serial (USB / classic bridges) ─────────────────── */
@@ -821,7 +854,13 @@ export class PrinterService extends Emitter {
     this._port = port;
     this._writer = port.writable.getWriter();
     this.transport = 'serial';
-    this.deviceName = 'Serial printer';
+    // Web Serial does not expose a product name.  Keep the remembered name
+    // when there is one so model detection (e.g. a 384-dot pocket head)
+    // still works over the SPP bridge.
+    const rememberedName = this.remembered?.name;
+    this.deviceName = rememberedName && rememberedName !== 'Printer'
+      ? rememberedName
+      : 'Serial printer';
     // A serial/SPP bridge is an explicit printer link, but the device
     // behind it is still unknown, so the proprietary 10 FF commands stay
     // off.  Printing itself (ESC/POS / TSPL) works without them.
@@ -887,7 +926,11 @@ export class PrinterService extends Emitter {
   }
 
   _chunkSize() {
-    return this.transport === 'serial' ? 512 : Math.max(20, this._bleChunkSize || 20);
+    if (this.transport === 'serial') return 512;
+    
+    // Respect the characteristic's maximum value length to prevent printer crashes
+    const maxCharLength = this._writeChar?.maxValueLength || 512;
+    return Math.min(maxCharLength, Math.max(20, this._bleChunkSize || 20));
   }
 
   async _pump() {
@@ -976,7 +1019,13 @@ export class PrinterService extends Emitter {
   printImage(img, meta = {}) {
     if (!this.connected) { this.emit('error', 'Printer not connected'); return false; }
     // Never run past the 2-inch head, even if an older setting was saved.
-    const width = Math.min(MAX_PRINT_WIDTH,
+    // Known 203 dpi pocket printers are additionally capped at 384 dots:
+    // a 576-dot raster overruns their line buffer and makes the firmware
+    // reset (which looks like the printer switching itself off).
+    const headMax = isCompactHeadPrinter(this.deviceName)
+      ? COMPACT_PRINT_WIDTH
+      : MAX_PRINT_WIDTH;
+    const width = Math.min(headMax,
       Math.max(320, Number(this.printWidthDots) || DEFAULT_PRINT_WIDTH));
 
     // Resample the high-resolution (3×) page down to the exact head width.
@@ -992,7 +1041,8 @@ export class PrinterService extends Emitter {
       dither: true,
       contrast: this.printContrast ?? 1.25,
       gamma: this.printGamma ?? 1.15,
-      sharpen: this.printSharpen ?? 0.45
+      sharpen: this.printSharpen ?? 0.45,
+      cut: this.cutPaper === true
     };
     const bytes = this.protocol === 'tspl'
       ? tsplBitmap(source, this.labelWidthMm, halftone)
@@ -1035,12 +1085,13 @@ export class PrinterService extends Emitter {
 
   printText(text) {
     const body = new TextEncoder().encode(`${text}\n\n\n`);
+    const cut = this.cutPaper === true;
     const out = new Uint8Array(body.length + 8);
     out[0] = 0x1B; out[1] = 0x40;
     out.set(body, 2);
-    const n = 2 + body.length;
-    out[n] = 0x1D; out[n+1] = 0x56; out[n+2] = 66; out[n+3] = 3;
-    return this.send(out);
+    let n = 2 + body.length;
+    if (cut) { out[n++] = 0x1D; out[n++] = 0x56; out[n++] = 66; out[n++] = 3; }
+    return this.send(out.subarray(0, n));
   }
 
   /**
@@ -1092,6 +1143,7 @@ export class PrinterService extends Emitter {
       printWidthDots: this.printWidthDots,
       protocol: this.protocol,
       remembered: this.remembered,
+      cutPaper: this.cutPaper,
       autoShutMinutes: this.autoShutMinutes
     };
   }

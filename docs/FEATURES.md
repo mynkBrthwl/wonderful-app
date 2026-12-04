@@ -278,14 +278,17 @@ Then set `https://your-domain.example/wonderful-api` in Settings → API endpoin
 
 ## Printing
 
-* **ESC/POS** (`GS v 0` raster + feed/cut) for receipt printers.
+* **ESC/POS** (`GS v 0` raster + feed; the `GS V` cut is opt-in and off by
+  default) for receipt printers.
 * **TSPL** (`SIZE/GAP/DIRECTION/CLS/BITMAP/PRINT`) for label printers.
-* Print widths: **576 / 608 dots** (default 576), matching a 2-inch, 304 dpi
-  head. 576 dots is the printable area of standard 58 mm paper; 608 dots uses
-  the full 2-inch head. Pages are resampled to the exact selected width and
-  can never exceed the 608-dot head.
-* Print darkness: **Light / Medium / Dark** (vendor density command, applied on
-  connect and when changed).
+* Print widths: **384 / 576 / 608 dots** (default 576), matching a 2-inch,
+  304 dpi head. 576 dots is the printable area of standard 58 mm paper; 608
+  dots uses the full 2-inch head. 384 is for genuine 203 dpi / 384-dot pocket
+  printers and is selected automatically only for those model families.
+  Pages are resampled to the exact selected width and can never exceed the
+  608-dot head.
+* Print darkness: **Light / Medium / Dark** (vendor density command, sent only
+  to known vendor printers when the setting changes; never on connect).
 * Transport:
   * Web Bluetooth for the BLE families (`A50/A80/A81/L11/L12/L2/L3/L4/L50/L80/L90`,
     service `ff00`, write `ff02`, notify `ff03`/`ff01`).

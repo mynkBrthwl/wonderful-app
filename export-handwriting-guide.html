@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Export Handwriting Guide</title>
+    <style>
+        body { font-family: sans-serif; max-width: 800px; margin: 0 auto; padding: 20px; }
+        .step { background: #f5f5f5; padding: 15px; margin: 10px 0; border-radius: 5px; }
+        .code { background: #333; color: #fff; padding: 10px; border-radius: 3px; font-family: monospace; }
+        .success { background: #d4edda; color: #155724; }
+        .warning { background: #fff3cd; color: #856404; }
+        button { background: #007bff; color: white; border: none; padding: 10px 15px; border-radius: 4px; cursor: pointer; }
+    </style>
+</head>
+<body>
+    <h1>Export Your Handwriting</h1>
+    
+    <div class="step">
+        <h2>Step 1: Open Wonderful App</h2>
+        <p>Go to <a href="http://localhost:8080" target="_blank">http://localhost:8080</a></p>
+    </div>
+    
+    <div class="step">
+        <h2>Step 2: Open Developer Tools</h2>
+        <p>Press <strong>F12</strong> or right-click → "Inspect" → "Console" tab</p>
+    </div>
+    
+    <div class="step">
+        <h2>Step 3: Export Handwriting</h2>
+        <p>Copy and paste this code into the console:</p>
+        <div class="code">
+// Export all handwriting data
+const handwritingData = localStorage.getItem('wonderfulapp.hands.v1');
+if (handwritingData) {
+    const data = JSON.parse(handwritingData);
+    console.log('COPY_THE_FOLLOWING_JSON:');
+    console.log(JSON.stringify(data, null, 2));
+    console.log('✅ Copy the JSON above and save it to a file');
+} else {
+    console.log('❌ No handwriting data found');
+}
+        </div>
+        <button onclick="copyCode()">Copy Code to Clipboard</button>
+    </div>
+    
+    <div class="step">
+        <h2>Step 4: Create Preload File</h2>
+        <p>Once you have the JSON, run this command:</p>
+        <div class="code">
+cd /home/barthwal/wonderful-app
+node create-preload.js YOUR_JSON_FILE.json
+        </div>
+        <p>This will create <code>preload-handwriting.js</code> for your iOS build.</p>
+    </div>
+    
+    <div class="step">
+        <h2>Step 5: Include in iOS Build</h2>
+        <p>Add this to your iOS build process:</p>
+        <div class="code">
+# Copy the preload script to www directory
+cp preload-handwriting.js www/
+
+# Add to index.html before other scripts
+&lt;script src="preload-handwriting.js"&gt;&lt;/script&gt;
+        </div>
+    </div>
+    
+    <script>
+        function copyCode() {
+            const code = `// Export all handwriting data
+const handwritingData = localStorage.getItem('wonderfulapp.hands.v1');
+if (handwritingData) {
+    const data = JSON.parse(handwritingData);
+    console.log('COPY_THE_FOLLOWING_JSON:');
+    console.log(JSON.stringify(data, null, 2));
+    console.log('✅ Copy the JSON above and save it to a file');
+} else {
+    console.log('❌ No handwriting data found');
+}`;
+            
+            navigator.clipboard.writeText(code).then(() => {
+                alert('Code copied to clipboard!');
+            }).catch(err => {
+                console.error('Failed to copy:', err);
+            });
+        }
+    </script>
+</body>
+</html>

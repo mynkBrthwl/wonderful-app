@@ -9,10 +9,11 @@ import {
   loadTemplates, saveTemplates, upsertTemplate, removeTemplate,
   newTemplateId, renderTemplate, PAPER, GLYPH_TYPES, DEFAULT_FONTS
 } from './templates.js';
-import { printer, PRINT_WIDTH_CHOICES, DEFAULT_PRINT_WIDTH } from './printer.js';
+import { printer, PRINT_WIDTH_CHOICES, DEFAULT_PRINT_WIDTH, isCompactHeadPrinter, COMPACT_PRINT_WIDTH } from './printer.js';
 import {
   listHands, getHand, getActiveHandId, setActiveHandId, deleteHand,
-  renameHand, exportHand, importHand, handCoverage
+  renameHand, exportHand, importHand, handCoverage, renderHandSample,
+  DEFAULT_HAND_ID
 } from './handwriting.js';
 import { mountHandCapture } from './hand-capture.js';
 
@@ -116,7 +117,8 @@ function loadSettings() {
   const defaults = {
     font: 'Helvetica',
     handwriting: true,
-    handId: 'builtin',
+    handId: DEFAULT_HAND_ID,
+    handChoiceExplicit: false,
     handNeatness: 65,
     handSlant: 8,
     handPen: 10,
@@ -128,6 +130,7 @@ function loadSettings() {
     protocol: 'escpos',
     labelWidthMm: 58,
     density: 2,
+    cutPaper: false,
     opacity: 10,
     peakColor: '#C9A227',
     printerName: '',
@@ -141,6 +144,13 @@ function loadSettings() {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
     const merged = raw ? { ...defaults, ...JSON.parse(raw) } : defaults;
+    // Older builds stored handId "builtin" because that was the only default.
+    // Move those installs onto the bundled personal hand once, unless the
+    // user has explicitly picked a hand since.
+    if (merged.handId === 'builtin' && DEFAULT_HAND_ID !== 'builtin' &&
+        merged.handChoiceExplicit !== true) {
+      merged.handId = DEFAULT_HAND_ID;
+    }
     // Older builds offered widths past the 2-inch head; bring them back.
     if (!PRINT_WIDTH_CHOICES.includes(Number(merged.printWidthDots))) {
       merged.printWidthDots = DEFAULT_PRINT_WIDTH;
@@ -403,13 +413,13 @@ function buildSettings() {
     h('svg', { class: 'chev', viewBox: '0 0 24 24' }, h('path', { d: 'M9 5l7 7-7 7' }))
   );
 
-  const sliderRow = (label, value, min, max, onChange) => {
+  const sliderRow = (label, value, min, max, onChange, onInput) => {
     const num = h('span', { class: 'num' }, String(value));
     return h('div', { class: 'slider-row' },
       h('span', { style: 'font-size:14px;min-width:74px' }, label),
       h('input', {
         type: 'range', min: String(min), max: String(max), value: String(value),
-        oninput: (e) => { num.textContent = e.target.value; },
+        oninput: (e) => { num.textContent = e.target.value; onInput?.(+e.target.value); },
         onchange: (e) => { num.textContent = e.target.value; onChange(+e.target.value); }
       }),
       num);
@@ -473,7 +483,7 @@ function buildSettings() {
   /* ── Handwriting ───────────────────────────────────────── */
   const activeHand = getHand(s.handId || getActiveHandId());
   const cov = handCoverage(activeHand);
-  const userHands = listHands().filter(x => !x.builtin);
+  const userHands = listHands().filter(x => !x.builtin && !x.preloaded);
 
   const handToggleRow = h('div', { class: 'set-row' },
     h('div', { class: 'grow' },
@@ -505,6 +515,32 @@ function buildSettings() {
         h('svg', { class: 'chev', viewBox: '0 0 24 24' }, h('path', { d: 'M9 5l7 7-7 7' })))
     : null;
 
+  // Live sample so Neatness / Smoothing / Pen can be judged without leaving
+  // Settings.  It re-renders on input, not just on release.
+  const handSample = h('canvas', { class: 'hand-settings-sample', width: '520', height: '190' });
+  let handSampleTimer = 0;
+  const paintHandSample = () => {
+    clearTimeout(handSampleTimer);
+    handSampleTimer = setTimeout(() => {
+      const hand = getHand(s.handId || getActiveHandId());
+      renderHandSample(handSample, 'The quick fox 0123', {
+        hand,
+        size: 26 * ((s.handScale ?? 100) / 100),
+        jitter: (100 - s.handNeatness) / 100,
+        slant: (s.handSlant * Math.PI) / 180,
+        pen: (s.handPen / 100) * ((s.handWeight ?? 100) / 100),
+        smooth: s.handSmooth ?? 2,
+        ink: s.inkColor || '#111111'
+      });
+    }, 40);
+  };
+
+  const handSlider = (label, value, min, max, key) => sliderRow(
+    label, value, min, max,
+    v => { s[key] = v; persistSettings(); },
+    v => { s[key] = v; paintHandSample(); }
+  );
+
   const handGroup = h('div', { class: 'set-group' },
     h('div', { class: 'set-group-label' }, 'Handwriting'),
     h('div', { class: 'set-card' },
@@ -512,22 +548,45 @@ function buildSettings() {
       styleRow,
       recordRow,
       manageRow,
-      sliderRow('Neatness', s.handNeatness, 0, 100, v => { s.handNeatness = v; persistSettings(); }),
-      sliderRow('Slant', s.handSlant, 0, 20, v => { s.handSlant = v; persistSettings(); }),
-      sliderRow('Pen', s.handPen, 4, 20, v => { s.handPen = v; persistSettings(); }),
-      sliderRow('Weight', s.handWeight ?? 100, 50, 200, v => { s.handWeight = v; persistSettings(); }),
-      sliderRow('Smoothing', s.handSmooth ?? 2, 0, 4, v => { s.handSmooth = v; persistSettings(); }),
-      sliderRow('Size', s.handScale, 50, 150, v => { s.handScale = v; persistSettings(); })
+      handSlider('Neatness', s.handNeatness, 0, 100, 'handNeatness'),
+      handSlider('Slant', s.handSlant, 0, 20, 'handSlant'),
+      handSlider('Pen', s.handPen, 4, 20, 'handPen'),
+      handSlider('Weight', s.handWeight ?? 100, 50, 200, 'handWeight'),
+      handSlider('Smoothing', s.handSmooth ?? 2, 0, 4, 'handSmooth'),
+      handSlider('Size', s.handScale, 50, 150, 'handScale')
     ),
+    h('div', { class: 'hand-settings-preview' }, handSample),
     h('p', { class: 'hint', style: 'padding:8px 16px 0' },
-      'Every prediction is drawn fresh from your strokes — new variant, pen pressure, slant and baseline drift each print.')
+      'Live sample — every prediction is drawn fresh from your strokes with a new variant, ' +
+      'pen pressure, slant and baseline drift each print.')
+  );
+  paintHandSample();
+
+  // Print width.  A 203 dpi pocket printer has a 384-dot head; sending a
+  // 576-dot page overruns its line buffer and some firmware resets.
+  const compactHead = printer.connected && isCompactHeadPrinter(printer.deviceName);
+  const widthRow = h('div', { class: 'set-row tappable', onclick: () => choose('Print width', PRINT_WIDTH_CHOICES.map(String), String(s.printWidthDots), v => { s.printWidthDots = +v; printer.printWidthDots = +v; persistSettings(); buildSettings(); }) },
+    h('div', { class: 'grow' },
+      h('div', { class: 'name' }, 'Print width'),
+      compactHead
+        ? h('div', { class: 'hint', style: 'margin:2px 0 0' },
+          `Using ${COMPACT_PRINT_WIDTH} dots for this pocket printer`)
+        : null),
+    h('div', { class: 'val' },
+      `${compactHead ? COMPACT_PRINT_WIDTH : s.printWidthDots} dots · ${((compactHead ? COMPACT_PRINT_WIDTH : s.printWidthDots) / 304 * 25.4).toFixed(0)} mm`)
   );
 
-  // Print width
-  const widthRow = h('div', { class: 'set-row tappable', onclick: () => choose('Print width', PRINT_WIDTH_CHOICES.map(String), String(s.printWidthDots), v => { s.printWidthDots = +v; printer.printWidthDots = +v; persistSettings(); buildSettings(); }) },
-    h('div', { class: 'grow' }, h('div', { class: 'name' }, 'Print width')),
-    h('div', { class: 'val' },
-      `${s.printWidthDots} dots · ${(s.printWidthDots / 304 * 25.4).toFixed(0)} mm`)
+  const cutRow = h('div', { class: 'set-row' },
+    h('div', { class: 'grow' },
+      h('div', { class: 'name' }, 'Cut paper after printing'),
+      h('div', { class: 'val' },
+        s.cutPaper ? 'Cut command enabled' : 'Off — tear by hand (pocket printers)')),
+    toggle(s.cutPaper === true, v => {
+      s.cutPaper = v;
+      printer.cutPaper = v;
+      persistSettings();
+      buildSettings();
+    })
   );
 
   const protocolRow = h('div', { class: 'set-row tappable', onclick: () => choose('Printer protocol', ['escpos', 'tspl'], s.protocol, v => { s.protocol = v; printer.protocol = v; persistSettings(); buildSettings(); }) },
@@ -642,7 +701,7 @@ function buildSettings() {
   );
 
   body.append(
-    group('Printer', [printerRow, widthRow, protocolRow, densityRow, shutdownRow]),
+    group('Printer', [printerRow, widthRow, protocolRow, densityRow, cutRow, shutdownRow]),
     group('Appearance', [fontRow, labelsRow]),
     group('Modes', modeRows),
     group('Black screen input', [swipeDelayRow, ...swipeModeRows]),
@@ -828,7 +887,7 @@ function openGuide() {
         'glyphs with Record my handwriting. Hands are stored locally and can be renamed, deleted, ' +
         'exported as .hand.json and imported again.'),
       section('Printing',
-        'Pick the print width in dots (384/576/640), ESC/POS for receipt printers or TSPL for ' +
+        'Pick the print width in dots (384/576/608), ESC/POS for receipt printers or TSPL for ' +
         'labels, print darkness (Light/Medium/Dark), and auto-shutdown. BLE printers use the ' +
         'native CoreBluetooth stack in the iOS app, or Web Bluetooth in a browser. In the native ' +
         'app, Scan for printers lists every nearby Bluetooth device — any BLE thermal printer ' +
@@ -866,6 +925,7 @@ function openHandPicker(onChange) {
       onclick: () => {
         state.settings.handId = hand.id;
         state.settings.handwriting = true;
+        state.settings.handChoiceExplicit = true;
         setActiveHandId(hand.id);
         persistSettings();
         closeModal();
@@ -875,7 +935,9 @@ function openHandPicker(onChange) {
       h('div', { class: 'grow' },
         h('div', { class: 'name' }, hand.name),
         h('div', { class: 'val' },
-          hand.builtin ? 'Built-in alphabet' : `${cov.recorded} of ${cov.total} glyphs`)),
+          hand.builtin
+            ? 'Built-in alphabet'
+            : `${cov.recorded} of ${cov.total} glyphs${hand.preloaded ? ' · preloaded' : ''}`)),
       hand.id === activeId
         ? h('div', { class: 'val', style: 'color:var(--gold)' }, '✓')
         : null
@@ -898,7 +960,7 @@ function openHandPicker(onChange) {
 
 function openManageHands() {
   const body = h('div', {});
-  const hands = listHands().filter(h => !h.builtin);
+  const hands = listHands().filter(h => !h.builtin && !h.preloaded);
 
   if (!hands.length) {
     body.append(h('p', { class: 'hint', style: 'padding:4px 0 12px' },
@@ -917,7 +979,7 @@ function openManageHands() {
         onclick: () => {
           if (!confirm(`Delete “${hand.name}”?`)) return;
           deleteHand(hand.id);
-          if (state.settings.handId === hand.id) state.settings.handId = 'builtin';
+          if (state.settings.handId === hand.id) state.settings.handId = DEFAULT_HAND_ID;
           persistSettings();
           buildSettings();
           closeModal();
@@ -973,6 +1035,7 @@ function importFlow() {
       const hand = importHand(await file.text());
       state.settings.handId = hand.id;
       state.settings.handwriting = true;
+      state.settings.handChoiceExplicit = true;
       persistSettings();
       buildSettings();
       closeModal();
@@ -1000,6 +1063,7 @@ function openCapture(existing = null, onSaved = null, autoStart = false) {
     onDone: (hand) => {
       state.settings.handId = hand.id;
       state.settings.handwriting = true;
+      state.settings.handChoiceExplicit = true;
       persistSettings();
       toast(`Handwriting saved · ${handCoverage(hand).recorded} glyphs`);
       captureApi?.destroy?.();
@@ -1398,6 +1462,7 @@ function boot() {
   printer.printWidthDots = state.settings.printWidthDots;
   printer.protocol = state.settings.protocol;
   printer.density = state.settings.density ?? 2;
+  printer.cutPaper = state.settings.cutPaper === true;
   printer.autoShutMinutes = state.settings.autoShutMin;
 
   // One listener for the whole app, so printer state is refreshed once.
