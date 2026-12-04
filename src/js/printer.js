@@ -34,22 +34,18 @@ export function isBlePrinterName(name = '') {
 }
 
 /**
- * Printers that understand the proprietary `10 FF xx` control protocol
- * (auto power-off, density, battery, self-test).
+ * Printers that understand the vendor `10 FF xx` control protocol
+ * (density, battery, self-test) and the job framing (`10 FF F1`).
  *
- * This list is matched on the *device name only*, never on the GATT
- * service UUID.  Plenty of unrelated printers reuse the `ff00` service
- * UUID because it is the de-facto standard for cheap BLE thermal
- * printers, but the `10 FF` commands are specific to the reference
- * firmware.  On a printer that does not know them the bytes are
- * interpreted as a shutdown command and the printer switches itself off
- * the moment it is connected — which is exactly what happened to the
- * Seznik Nexa Pocket.
- *
- * Only printers listed here may receive those bytes.
+ * Matched on the *device name only*, never on the GATT service UUID —
+ * plenty of unrelated printers reuse the `ff00` service UUID.  The
+ * Seznik/Nexa family is included: the reference implementation queried
+ * the battery over `10 FF 50 F1` on a Seznik Nexa_7CA2 in hardware and
+ * printed with the same job framing this app now sends.
  */
 export const VENDOR_COMMAND_NAMES = [
-  'A50', 'A80', 'A81', 'L11', 'L12', 'L2', 'L3', 'L4', 'L50', 'L80', 'L90'
+  'A50', 'A80', 'A81', 'L11', 'L12', 'L2', 'L3', 'L4', 'L50', 'L80', 'L90',
+  'SEZNIK', 'NEXA'
 ];
 
 /**
@@ -338,6 +334,25 @@ export function tsplBitmap(img, labelWidthMm = 58, opts = {}) {
 /** Vendor query: printer battery level. Reply's last byte is the percentage. */
 export function batteryQuery() { return new Uint8Array([0x10, 0xFF, 0x50, 0xF1]); }
 
+/**
+ * Vendor job protocol — byte-verified from the reference printer SDK
+ * (`PrinterPort_MiniBase` → `printerCommand` a.smali), which prints on the
+ * Seznik Nexa family.  Every page travels wrapped in a print job:
+ *
+ *   setDensity(n)      `10 FF 10 00 n`
+ *   printerWakeup()    twelve NUL bytes — wakes the head
+ *   startPrintJob()    `10 FF F1 03`  — opens the job BEFORE the raster
+ *   …ESC/POS page…
+ *   stopPrintJob()     `10 FF F1 45`  — closes the job after the page
+ *
+ * On the BLE firmware a bare raster sent outside an open job lands in an
+ * unhandled session state: the printer resets, which presents as the
+ * printer switching itself off the moment Print is pressed.
+ */
+export function printerWakeup() { return new Uint8Array(12); }
+export function startPrintJob() { return new Uint8Array([0x10, 0xFF, 0xF1, 0x03]); }
+export function stopPrintJob() { return new Uint8Array([0x10, 0xFF, 0xF1, 0x45]); }
+
 /** Vendor command: auto power-off after `minutes` (0 = never). */
 export function setShutTime(minutes) {
   return new Uint8Array([0x10, 0xFF, 0x12, (minutes >> 8) & 0xFF, minutes & 0xFF]);
@@ -394,6 +409,25 @@ function codeTSPL(src) {
     }
   }
   return new Uint8Array(out);
+}
+
+/**
+ * Wraps a rendered page in the vendor job protocol: density + 12-NUL wake +
+ * `10 FF F1 03` before it, `10 FF F1 45` after it.  The wrap travels as one
+ * job so the chunker and the credit handshake pace the whole sequence.
+ * @param {Uint8Array} page  escposRaster()/tsplBitmap() output
+ * @param {number} [density] print density for the `10 FF 10` pre-command
+ */
+export function wrapJob(page, density = 2) {
+  const head = new Uint8Array(5 + 12 + 4);
+  head.set(setDensity(density), 0);      // 0..4   10 FF 10 00 n
+  head.set(printerWakeup(), 5);          // 5..16  wake burst
+  head.set(startPrintJob(), 17);         // 17..20 job open
+  const out = new Uint8Array(head.length + page.length + 4);
+  out.set(head, 0);
+  out.set(page, head.length);
+  out.set(stopPrintJob(), out.length - 4);
+  return out;
 }
 
 /* ═══ Transports ═══════════════════════════════════════════ */
@@ -1193,7 +1227,10 @@ export class PrinterService extends Emitter {
     this._lastPrintSig = sig;
     this._lastPrintAt = now;
 
-    return this.send(bytes);
+    // The page travels inside the vendor job protocol (density, wake burst,
+    // job open/close).  A bare raster without the job framing resets the
+    // BLE firmware — the "printer switches off when printing" failure.
+    return this.send(wrapJob(bytes, this.density));
   }
 
   /** Prints a canvas (template preview, drawing, photo) at head width. */
@@ -1212,7 +1249,7 @@ export class PrinterService extends Emitter {
     out.set(body, 2);
     let n = 2 + body.length;
     if (cut) { out[n++] = 0x1D; out[n++] = 0x56; out[n++] = 66; out[n++] = 3; }
-    return this.send(out.subarray(0, n));
+    return this.send(wrapJob(out.subarray(0, n), this.density));
   }
 
   /**

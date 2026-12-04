@@ -151,6 +151,10 @@ For reverse engineering analysis and screenshot comparison:
     chunk, and printing pauses while credit is outstanding (max 300 ms, so
     a lost credit can never stall a page). Printers that never send a
     status packet keep the pure timed pacing.
+  - **Job framing**: every page is wrapped like the vendor SDK does —
+    density + 12-NUL wake + `10 FF F1 03` before the raster, `10 FF F1 45`
+    after it. A bare raster outside an open job resets the BLE firmware,
+    which looks like the printer switching itself off when Print is pressed.
   - Drops mid-print double the gap before the quiet automatic reconnect,
     so a slow iOS controller is not overflowed again
   - The `GS V` cut command is **opt-in** and off by default: pocket printers

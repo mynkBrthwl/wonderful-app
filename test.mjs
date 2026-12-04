@@ -752,14 +752,20 @@ try {
   // off the moment it is connected — which is what happened to the
   // Seznik Nexa Pocket.
   const vendorGateOk = typeof p.isVendorCommandPrinter === 'function' &&
-    p.isVendorCommandPrinter('SEZNIK NEXA POCKET') === false &&
-    p.isVendorCommandPrinter('Seznik Nexa') === false &&
+    p.isVendorCommandPrinter('SEZNIK NEXA POCKET') === true &&
+    p.isVendorCommandPrinter('Seznik Nexa') === true &&
     p.isVendorCommandPrinter('MXW') === false &&
     p.isVendorCommandPrinter('A80') === true &&
     p.isVendorCommandPrinter('L2') === true;
   console.log(vendorGateOk
     ? '✅ the 10 FF control commands are gated on the printer name'
     : '❌ the 10 FF commands may be sent to a printer that reads them as a shutdown');
+
+  // The battery query was hardware-verified on a Seznik Nexa_7CA2 by the
+  // reference implementation, so the family speaks the 10 FF protocol.
+  console.log(p.isVendorCommandPrinter('Nexa_7CA2') === true
+    ? '✅ the Seznik/Nexa family is on the vendor list'
+    : '❌ the Seznik/Nexa family is missing from the vendor list');
 
   // The gate must be the NAME only — the ff00 service UUID is shared by
   // many unrelated printers and proves nothing.
@@ -901,9 +907,13 @@ try {
   };
   clamp.svc.printImage(blank(1152, 10));
   await new Promise(r => setTimeout(r, 120));
-  const firstChunk = clampBytes[0];
-  // ESC @ GS v 0 then bytes-per-row (low, high) at offsets 6-7.
-  const bpr = firstChunk ? firstChunk[6] | (firstChunk[7] << 8) : 0;
+  // Job wrap: 5 (density) + 12 (wake) + 4 (job open), then ESC @ GS v 0
+  // and bytes-per-row (low, high) at offsets 27-28.  Chunks are 20 B, so
+  // the header bytes are joined from all writes first.
+  const clampJob = new Uint8Array(clampBytes.reduce((a, w) => a + w.length, 0));
+  let co = 0;
+  for (const w of clampBytes) { clampJob.set(w, co); co += w.length; }
+  const bpr = clampJob.length > 28 ? (clampJob[27] | (clampJob[28] << 8)) : 0;
   console.log(bpr === 76
     ? '✅ a saved 960-dot width is clamped to the 608-dot head'
     : `❌ width clamp wrong (${bpr * 8} dots)`);
@@ -919,7 +929,10 @@ try {
   };
   nexa.svc.printImage(blank(576, 10));
   await new Promise(r => setTimeout(r, 120));
-  const nbpr = nexaBytes[0] ? nexaBytes[0][6] | (nexaBytes[0][7] << 8) : 0;
+  const nexaJob = new Uint8Array(nexaBytes.reduce((a, w) => a + w.length, 0));
+  let no = 0;
+  for (const w of nexaBytes) { nexaJob.set(w, no); no += w.length; }
+  const nbpr = nexaJob.length > 28 ? (nexaJob[27] | (nexaJob[28] << 8)) : 0;
   const nexaNotCompact = typeof p.isCompactHeadPrinter === 'function' &&
     !p.isCompactHeadPrinter('SEZNIK NEXA POCKET') &&
     !p.isCompactHeadPrinter('Nexa_7CA2');
@@ -937,13 +950,45 @@ try {
   };
   compactPrinter.svc.printImage(blank(576, 10));
   await new Promise(r => setTimeout(r, 120));
-  const cbpr = compactBytes[0] ? compactBytes[0][6] | (compactBytes[0][7] << 8) : 0;
+  const compactJob = new Uint8Array(compactBytes.reduce((a, w) => a + w.length, 0));
+  let po = 0;
+  for (const w of compactBytes) { compactJob.set(w, po); po += w.length; }
+  const cbpr = compactJob.length > 28 ? (compactJob[27] | (compactJob[28] << 8)) : 0;
   const compactFlag = p.isCompactHeadPrinter('PERIPAGE_A6') &&
     p.isCompactHeadPrinter('MXW_Pocket') &&
     !p.isCompactHeadPrinter('A80');
   console.log(compactFlag && cbpr === 48
     ? '✅ known 203 dpi pocket printers are driven at 384 dots (48 bytes/row)'
     : `❌ compact head handling wrong (${cbpr * 8} dots)`);
+
+  // ── Vendor job framing ───────────────────────────────────
+  //
+  // The vendor SDK wraps every page: setDensity, a 12-NUL wake burst,
+  // `10 FF F1 03` job open before the raster and `10 FF F1 45` after it.
+  // A bare raster outside an open job resets the BLE firmware — the
+  // printer switches itself off the moment Print is pressed.
+  const frame = makePrinter(20);
+  frame.svc.printWidthDots = 576;
+  const jobWrites = [];
+  frame.svc._writeChar.writeValueWithoutResponse = async (bytes) => {
+    jobWrites.push(Uint8Array.from(bytes));
+  };
+  frame.svc.printImage(blank(576, 8));
+  await new Promise(r => setTimeout(r, 300));
+  const job = new Uint8Array(jobWrites.reduce((a, w) => a + w.length, 0));
+  let o = 0;
+  for (const w of jobWrites) { job.set(w, o); o += w.length; }
+  const jobHead = job[0] === 0x10 && job[1] === 0xFF && job[2] === 0x10 &&
+    job[5] === 0 && job[16] === 0 &&                 // density + 12 NULs
+    job[17] === 0x10 && job[18] === 0xFF && job[19] === 0xF1 && job[20] === 0x03;
+  const jobTail = job.length >= 4 &&
+    job[job.length - 4] === 0x10 && job[job.length - 3] === 0xFF &&
+    job[job.length - 2] === 0xF1 && job[job.length - 1] === 0x45;
+  const rasterAt = job[21] === 0x1B && job[22] === 0x40 &&
+    job[23] === 0x1D && job[24] === 0x76;
+  console.log(jobHead && jobTail && rasterAt
+    ? '✅ every page is wrapped: density + wake + job open, ESC/POS page, job close'
+    : `❌ job framing wrong (head=${jobHead}, tail=${jobTail}, raster=${rasterAt})`);
 
   // printText must also avoid the cut bytes unless the user opts in.
   const textSvc = new p.PrinterService();
@@ -1055,7 +1100,7 @@ try {
   held._onVendorData(new DataView(new Uint8Array([0x02, 0x51, 0x78]).buffer));
   await new Promise(r => setTimeout(r, 400));
   console.log(wroteWhileHeld === 1 && credits(allWrites) === 1 &&
-      !held._awaitingCredit && dataChunks(allWrites) === 19 &&
+      !held._awaitingCredit && dataChunks(allWrites) === 20 &&
       held.state === 'connected'
     ? '✅ printing pauses while credit is outstanding, resumes on the next status'
     : `❌ credit wait wrong (held=${wroteWhileHeld}, credits=${credits(allWrites)}, ` +
