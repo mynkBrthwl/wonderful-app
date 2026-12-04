@@ -141,12 +141,18 @@ For reverse engineering analysis and screenshot comparison:
     reports peripherals that advertise the requested service, so filtering by
     `ff00` hid every printer on a different service UUID. The native picker
     now lists every nearby device.
-  - Write pacing: adaptive BLE chunks (64 B on Android, 40 B on iOS for a
-    standard 2-inch head; 120 B for known vendor families; 20 B for 203 dpi
-    compact printers; up to 512 B serial) with a short gap, and automatic
-    fallback to 20 B if a link rejects a larger write
-  - Drops mid-print halve the chunk size and double the gap before the quiet
-    automatic reconnect, so a slow iOS controller is not overflowed again
+  - Write pacing: 20-byte BLE chunks for every printer (the vendor BLE
+    stack's value — larger no-response writes overrun cheap firmware's RX
+    buffer and reset the printer mid-page, which looks like it switching
+    itself off when Print is pressed), with a short gap; up to 512 B over
+    the serial bridge
+  - **Flow control is honoured**: the printer's 3-byte status packet
+    starting `0x02` is answered with the `0xF0` credit byte before the next
+    chunk, and printing pauses while credit is outstanding (max 300 ms, so
+    a lost credit can never stall a page). Printers that never send a
+    status packet keep the pure timed pacing.
+  - Drops mid-print double the gap before the quiet automatic reconnect,
+    so a slow iOS controller is not overflowed again
   - The `GS V` cut command is **opt-in** and off by default: pocket printers
     have no cutter, and some firmware treats those bytes as a reset when a
     page is sent.
@@ -164,13 +170,15 @@ For reverse engineering analysis and screenshot comparison:
 
 Print quality is handled by a dedicated halftone stage: previews render at 2×
 and printed pages at 3×, then an exact area-average filter downsamples to the
-2-inch print head (576 or 608 dots at 304 dpi), an unsharp pass restores edge
-contrast, and a contrast/gamma tone map plus serpentine Floyd–Steinberg
-dithering reduce the page to the printer's 1-bit head. At 304 dpi this keeps
-thick strokes solid and smooth while thin, anti-aliased pen strokes survive
-instead of snapping to jagged edges.
-The **Weight** and **Smoothing** sliders in Settings → Handwriting expose the
-stroke thickness and Chaikin smoothing passes.
+2-inch print head (576 or 608 dots at 304 dpi) and an unsharp pass restores
+edge contrast. Shading is chosen per page (Settings → **Print shading**,
+default **Auto**): text, handwriting and the reveal drawings binarise through
+a contrast/gamma tone map plus a hard threshold — solid black strokes with no
+dot noise, which is what makes 304 dpi output look sharp — while photo prints
+keep serpentine Floyd–Steinberg dithering, because thresholding a photo plugs
+its mid-tones into black blobs. The **Weight** and **Smoothing** sliders in
+Settings → Handwriting expose the stroke thickness and Chaikin smoothing
+passes.
 
 ### Handwritten predictions
 

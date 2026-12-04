@@ -130,6 +130,7 @@ function loadSettings() {
     protocol: 'escpos',
     labelWidthMm: 58,
     density: 2,
+    printShading: 'auto',
     cutPaper: false,
     opacity: 10,
     peakColor: '#C9A227',
@@ -594,6 +595,24 @@ function buildSettings() {
     h('div', { class: 'val' }, s.protocol.toUpperCase())
   );
 
+  const shadingNames = {
+    auto: 'Auto — crisp text, dithered photos',
+    crisp: 'Crisp — sharp text & drawings',
+    dither: 'Dithered — smooth photos'
+  };
+  const shadingRow = h('div', { class: 'set-row tappable', onclick: () => choose('Print shading', Object.values(shadingNames), shadingNames[s.printShading] || shadingNames.auto, v => {
+    s.printShading = Object.keys(shadingNames).find(k => shadingNames[k] === v) || 'auto';
+    printer.printShading = s.printShading;
+    persistSettings();
+    buildSettings();
+  }) },
+    h('div', { class: 'grow' },
+      h('div', { class: 'name' }, 'Print shading'),
+      h('div', { class: 'hint', style: 'margin:2px 0 0' },
+        'Auto keeps handwriting and drawings solid black; photos get dot shading.')),
+    h('div', { class: 'val' }, (shadingNames[s.printShading] || shadingNames.auto).split(' — ')[0])
+  );
+
   const densityNames = { 1: 'Light', 2: 'Medium', 3: 'Dark' };
   const densityRow = h('div', { class: 'set-row tappable', onclick: () => choose('Print darkness', Object.values(densityNames), densityNames[s.density] || 'Medium', v => {
     s.density = Number(Object.keys(densityNames).find(k => densityNames[k] === v)) || 2;
@@ -701,7 +720,7 @@ function buildSettings() {
   );
 
   body.append(
-    group('Printer', [printerRow, widthRow, protocolRow, densityRow, cutRow, shutdownRow]),
+    group('Printer', [printerRow, widthRow, protocolRow, shadingRow, densityRow, cutRow, shutdownRow]),
     group('Appearance', [fontRow, labelsRow]),
     group('Modes', modeRows),
     group('Black screen input', [swipeDelayRow, ...swipeModeRows]),
@@ -1462,6 +1481,7 @@ function boot() {
   printer.printWidthDots = state.settings.printWidthDots;
   printer.protocol = state.settings.protocol;
   printer.density = state.settings.density ?? 2;
+  printer.printShading = state.settings.printShading || 'auto';
   printer.cutPaper = state.settings.cutPaper === true;
   printer.autoShutMinutes = state.settings.autoShutMin;
 

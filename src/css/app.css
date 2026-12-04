@@ -374,6 +374,13 @@ input, textarea, select { font: inherit; color: inherit; }
 .tool:active { background: var(--bg-3); }
 .tool.on { background: var(--gold); border-color: var(--gold); color: #14100A; }
 
+/* Ink-dot preview inside the Draw-mode thickness buttons. */
+.pen-dot {
+  display: block;
+  border-radius: 50%;
+  background: currentColor;
+}
+
 .canvas-wrap {
   margin-top: 14px;
   border-radius: var(--radius);

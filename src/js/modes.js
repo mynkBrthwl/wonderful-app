@@ -153,7 +153,9 @@ function imageMode() {
         canvas.height = img.naturalHeight;
         const ctx = canvas.getContext('2d');
         ctx.drawImage(img, 0, 0);
-        printer.printCanvas(canvas);
+        // Photos keep the dithered path: hard-thresholding a photo plugs
+        // its mid-tones into black blobs.
+        printer.printCanvas(canvas, { photo: true });
       };
       img.src = dataUrl;
     } else {
@@ -212,7 +214,7 @@ function observingMode() {
   wrap.append(note, input, preview, field, h('div', { class: 'set-card mt' }, auto));
   field.addEventListener('input', () => ctx.setValues([field.value]));
   return { title: 'Observing', body: wrap, onAction: () => {
-    if (dataUrl) { printCanvasFrom(preview); return; }
+    if (dataUrl) { printCanvasFrom(preview, { photo: true }); return; }
     ctx.setValues([field.value]);
     printCurrent();
   }, onClear: () => {
@@ -262,8 +264,32 @@ function drawMode() {
   const wrap = h('div');
   const pad = h('canvas', { class: 'draw-pad', width: '576', height: '576' });
   const ctx2 = pad.getContext('2d');
-  ctx2.fillStyle = '#fff'; ctx2.fillRect(0, 0, pad.width, pad.height);
-  ctx2.strokeStyle = '#111'; ctx2.lineWidth = 5; ctx2.lineCap = 'round'; ctx2.lineJoin = 'round';
+  const INK = '#111';
+
+  // Every stroke keeps its own width and pencil state, so Undo can
+  // rebuild the page exactly as it was drawn instead of fading pixels.
+  let strokes = [];
+  let active = null;
+  let width = 5;
+  let pencil = false;
+
+  const paintStroke = (s) => {
+    ctx2.strokeStyle = INK;
+    ctx2.globalAlpha = s.pencil ? 0.5 : 1;
+    ctx2.lineWidth = s.width;
+    ctx2.beginPath();
+    s.points.forEach((p, i) => i ? ctx2.lineTo(p.x, p.y) : ctx2.moveTo(p.x, p.y));
+    ctx2.stroke();
+    ctx2.globalAlpha = 1;
+  };
+  const paintAll = () => {
+    ctx2.fillStyle = '#fff';
+    ctx2.fillRect(0, 0, pad.width, pad.height);
+    ctx2.lineCap = 'round';
+    ctx2.lineJoin = 'round';
+    for (const s of strokes) paintStroke(s);
+  };
+  paintAll();
 
   let drawing = false;
   const pos = (e) => {
@@ -271,30 +297,76 @@ function drawMode() {
     const t = e.touches?.[0] || e;
     return { x: (t.clientX - r.left) * (pad.width / r.width), y: (t.clientY - r.top) * (pad.height / r.height) };
   };
-  const start = (e) => { e.preventDefault(); drawing = true; const p = pos(e); ctx2.beginPath(); ctx2.moveTo(p.x, p.y); };
-  const move = (e) => { if (!drawing) return; e.preventDefault(); const p = pos(e); ctx2.lineTo(p.x, p.y); ctx2.stroke(); };
-  const end = () => { drawing = false; };
+  const start = (e) => {
+    e.preventDefault();
+    drawing = true;
+    const p = pos(e);
+    active = { points: [p], width, pencil };
+    strokes.push(active);
+    ctx2.lineCap = 'round';
+    ctx2.lineJoin = 'round';
+    ctx2.strokeStyle = INK;
+    ctx2.globalAlpha = pencil ? 0.5 : 1;
+    ctx2.lineWidth = width;
+    ctx2.beginPath();
+    ctx2.moveTo(p.x, p.y);
+  };
+  const move = (e) => {
+    if (!drawing || !active) return;
+    e.preventDefault();
+    const p = pos(e);
+    active.points.push(p);
+    ctx2.lineTo(p.x, p.y);
+    ctx2.stroke();
+  };
+  const end = () => { drawing = false; active = null; refreshTools(); };
 
   pad.addEventListener('pointerdown', start);
   pad.addEventListener('pointermove', move);
   window.addEventListener('pointerup', end);
+  window.addEventListener('pointercancel', end);
   pad.addEventListener('touchstart', start, { passive: false });
   pad.addEventListener('touchmove', move, { passive: false });
 
   const clearPad = () => {
-    ctx2.fillStyle = '#fff';
-    ctx2.fillRect(0, 0, pad.width, pad.height);
-    ctx2.strokeStyle = '#111';
-    ctx2.lineWidth = 5;
-    ctx2.globalAlpha = 1;
+    strokes = [];
+    active = null;
+    paintAll();
+    refreshTools();
   };
 
+  const undo = () => {
+    if (!strokes.length) return;
+    strokes.pop();
+    paintAll();
+    refreshTools();
+  };
+
+  // Pen thicknesses in pad pixels (the pad prints 1:1 at 576 dots).
+  const THICKNESSES = [3, 6, 12, 22];
+  const widthBtns = THICKNESSES.map(w => h('button', {
+    class: 'tool',
+    'aria-label': `Pen thickness ${Math.round(w / 576 * 25.4 * 10) / 10} mm`,
+    onclick: () => { width = w; refreshTools(); }
+  }, h('span', { class: 'pen-dot', style: `width:${Math.round(5 + w * 0.9)}px;height:${Math.round(5 + w * 0.9)}px` })));
+
+  const pencilBtn = h('button', { class: 'tool', onclick: () => { pencil = !pencil; refreshTools(); } }, 'Pencil');
+  const undoBtn = h('button', { class: 'tool', onclick: undo }, 'Undo');
+  const clearBtn = h('button', { class: 'tool', onclick: clearPad }, 'Clear');
+
+  function refreshTools() {
+    widthBtns.forEach((b, i) => b.classList.toggle('on', THICKNESSES[i] === width));
+    pencilBtn.classList.toggle('on', pencil);
+    undoBtn.disabled = !strokes.length && !active;
+    undoBtn.style.opacity = undoBtn.disabled ? '0.4' : '';
+  }
+  refreshTools();
+
   const actions = h('div', { class: 'toolbar' },
-    h('button', { class: 'tool', onclick: clearPad }, 'Clear'),
-    h('button', { class: 'tool', onclick: () => { clearPad(); } }, 'Reset pen'),
-    h('button', { class: 'tool', onclick: () => { ctx2.globalAlpha = 0.5; ctx2.strokeStyle = '#111'; } }, 'Pencil')
+    h('div', { class: 'toolbar', style: 'margin-top:0;gap:6px' }, widthBtns),
+    pencilBtn, undoBtn, clearBtn
   );
-  wrap.append(h('p', { class: 'hint' }, 'Sketch a prediction and print it.'), pad, actions);
+  wrap.append(h('p', { class: 'hint' }, 'Sketch a prediction and print it. Undo removes the last stroke; Pencil draws light.'), pad, actions);
   return {
     title: 'Draw Mode',
     body: wrap,
@@ -1414,15 +1486,15 @@ function printCurrent() {
   printCanvasEl(canvas, printKey(tpl, values, opts));
 }
 
-function printCanvasEl(canvas, key = '') {
+function printCanvasEl(canvas, key = '', meta = {}) {
   if (!printer.connected) { ctx.toast('Printer not connected'); return; }
-  printer.printCanvas(canvas, { key });
+  printer.printCanvas(canvas, { key, ...meta });
   ctx.toast('Sent to printer');
 }
 
-function printCanvasFrom(wrap) {
+function printCanvasFrom(wrap, meta = {}) {
   const canvas = wrap.querySelector('canvas');
-  if (canvas) printCanvasEl(canvas);
+  if (canvas) printCanvasEl(canvas, '', meta);
 }
 
 /* ── Toggle component ────────────────────────────────────── */

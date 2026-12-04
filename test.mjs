@@ -446,6 +446,64 @@ try {
     ? `✅ mid-gray dithers to ~50% (${(half * 100).toFixed(0)}%)`
     : `❌ mid-gray dither density wrong (${(half * 100).toFixed(0)}%)`);
 
+  // ── Crisp line-art path (304 dpi quality) ──────────────────
+  //
+  // The Android reference prints through a bare threshold: fast and solid,
+  // but aliased.  The web app keeps its supersampled edges and replaces
+  // Floyd–Steinberg with a tone-mapped threshold for text/drawings — no
+  // dot noise around strokes, which is what made 304 dpi output grainy.
+  const { packRasterCrisp, resolveShading, PrinterService } = await import('./src/js/printer.js');
+  const crispWhite = packRasterCrisp({ width: 32, height: 8, data: new Uint8ClampedArray(32 * 8 * 4).fill(255) });
+  console.log(crispWhite.every(b => b === 0)
+    ? '✅ crisp path keeps paper clean (no dither speckle)'
+    : '❌ crisp path speckles the paper');
+
+  // Mid-gray is solid ink on the crisp path (photos are the dither path).
+  const grayData = new Uint8ClampedArray(32 * 8 * 4);
+  for (let i = 0; i < grayData.length; i += 4) {
+    grayData[i] = grayData[i + 1] = grayData[i + 2] = 128;
+    grayData[i + 3] = 255;
+  }
+  const crispGray = packRasterCrisp({ width: 32, height: 8, data: grayData });
+  console.log(crispGray.every(b => b === 0xFF)
+    ? '✅ crisp path renders mid-tones as solid ink'
+    : '❌ crisp path drops mid-tones');
+
+  // A drawn rectangle stays a clean rectangle: no scattered dots outside it.
+  const rectData = new Uint8ClampedArray(576 * 8 * 4).fill(255);
+  for (let y = 2; y < 6; y++) for (let x = 10; x < 42; x++) {
+    const i = (y * 576 + x) * 4;
+    rectData[i] = rectData[i + 1] = rectData[i + 2] = 0;
+  }
+  const rectPacked = packRasterCrisp({ width: 576, height: 8, data: rectData });
+  const bpr576 = 72;
+  const rowClean = (y) => {
+    for (let b = 0; b < bpr576; b++) {
+      const v = rectPacked[y * bpr576 + b];
+      const inBlock = y >= 2 && y < 6 && b >= 1 && b <= 5;
+      if (inBlock ? v === 0 : v !== 0) return false;
+    }
+    return true;
+  };
+  console.log([0, 1, 2, 3, 4, 5, 6, 7].every(rowClean)
+    ? '✅ crisp output has solid strokes with no dot fringe'
+    : '❌ crisp output is missing stroke mass or fringed');
+
+  // Shading selection: auto = crisp for line art, dither for photos.
+  const shadingOk = resolveShading('auto', false) === 'crisp' &&
+    resolveShading('auto', true) === 'dither' &&
+    resolveShading('crisp', true) === 'crisp' &&
+    resolveShading('dither', false) === 'dither' &&
+    resolveShading(undefined, false) === 'crisp';
+  console.log(shadingOk
+    ? '✅ print shading resolves auto/crisp/dither correctly'
+    : '❌ print shading resolution wrong');
+
+  const shadingSvc = new PrinterService();
+  console.log(shadingSvc.printShading === 'auto' && shadingSvc.snapshot().printShading === 'auto'
+    ? '✅ PrinterService defaults to auto shading'
+    : '❌ PrinterService shading default wrong');
+
   // alphabet + engine surface
   const lower = [...'abcdefghijklmnopqrstuvwxyz'].every(c => BUILTIN_CHARS[c]?.strokes?.length);
   console.log(lower ? '✅ built-in alphabet covers a–z' : '❌ built-in alphabet incomplete');
@@ -826,12 +884,14 @@ try {
 
   const fast = makePrinter(180);
   fast.svc.printImage(blank(576, 40));
-  await new Promise(r => setTimeout(r, 120));
+  await new Promise(r => setTimeout(r, 300));
   const sentBytes = fast.chunks.reduce((a, b) => a + b, 0);
   const wideChunks = Math.max(...fast.chunks, 0);
-  console.log(wideChunks === 180 && sentBytes > 180
-    ? `✅ BLE writes use negotiated chunks (${wideChunks} B, ${fast.chunks.length} writes)`
-    : `❌ BLE writes still capped at ${wideChunks} B`);
+  // The vendor BLE stack writes 20-byte chunks; bigger no-response writes
+  // overrun cheap firmware's RX buffer and reset the printer mid-page.
+  console.log(wideChunks === 20 && sentBytes > 180 && fast.chunks.length > 100
+    ? `✅ BLE writes stay at the vendor 20-byte chunk (${fast.chunks.length} writes)`
+    : `❌ BLE chunk size wrong (${wideChunks} B, ${fast.chunks.length} writes)`);
 
   const clamp = makePrinter(120);
   clamp.svc.printWidthDots = 960;             // stale setting from V1.5.0
@@ -935,25 +995,71 @@ try {
     ? '✅ a different prediction still prints immediately'
     : '❌ a different page was wrongly suppressed');
 
+  // A stale large chunk setting must never produce an oversized write: the
+  // 20-byte cap is enforced at the chunker, not only where chunks are set.
   const retry = makePrinter(120);
-  retry.svc._writeChar.writeValueWithoutResponse = async (bytes) => {
-    if (bytes.length > 20) throw new Error('GATT value exceeds MTU');
-    retry.chunks.push(bytes.length);
-  };
   retry.svc.printImage(blank(576, 8));
-  await new Promise(r => setTimeout(r, 500));
+  await new Promise(r => setTimeout(r, 300));
   console.log(retry.chunks.length > 0 && Math.max(...retry.chunks) <= 20 &&
-      retry.svc._bleChunkSize === 20 && retry.svc.state === 'connected'
-    ? '✅ a rejected large write retries at 20 B instead of dropping the job'
-    : '❌ large-write fallback failed');
+      retry.svc.state === 'connected'
+    ? '✅ writes stay at 20 B even with a stale large chunk setting'
+    : `❌ oversized write slipped through (${Math.max(...retry.chunks, 0)} B)`);
 
   const pace = makePrinter(180).svc;
   pace.transport = 'ble';
   pace._writeDelayMs = 2;
   pace._degradePacing();
-  console.log(pace._bleChunkSize === 90 && pace._writeDelayMs === 4
-    ? '✅ dropped link backs off to safer pacing (90 B / 4 ms)'
+  console.log(pace._bleChunkSize === 20 && pace._writeDelayMs === 4
+    ? '✅ dropped link backs off to safer pacing (20 B / 4 ms)'
     : `❌ pacing backoff wrong (${pace._bleChunkSize} B / ${pace._writeDelayMs} ms)`);
+
+  // ── Vendor BLE flow control ──────────────────────────────
+  //
+  // The printer asks for credit with a 3-byte status packet starting 0x02
+  // and must receive 0xF0 before the next chunk.  A host that ignores the
+  // status packets overruns the RX buffer — the printer resets, which
+  // looks like it switching itself off mid-print.
+  const flow = makePrinter(20).svc;
+  flow.transport = 'ble';
+  flow.deviceName = 'SEZNIK NEXA POCKET';
+  flow.printWidthDots = 576;
+  const writes = [];
+  flow._writeChar.writeValueWithoutResponse = async (bytes) => {
+    writes.push(Uint8Array.from(bytes));
+  };
+  flow.printImage(blank(576, 8));
+  // Status packet arrives mid-page: 3 bytes, starting 0x02.
+  flow._onVendorData(new DataView(new Uint8Array([0x02, 0x51, 0x78]).buffer));
+  await new Promise(r => setTimeout(r, 200));
+  const credit = writes.find(w => w.length === 1 && w[0] === 0xF0);
+  console.log(credit && flow._flowSeen && !flow._awaitingCredit
+    ? '✅ a 0x02 status packet is answered with the 0xF0 credit'
+    : `❌ credit handshake broken (credit=${!!credit}, seen=${flow._flowSeen})`);
+
+  // The pump must hold the page after the first chunk while credit is
+  // outstanding, and resume once a 0x02 status packet grants it.
+  const held = makePrinter(20).svc;
+  held.transport = 'ble';
+  held.deviceName = 'SEZNIK NEXA POCKET';
+  held._flowSeen = true;
+  held._awaitingCredit = true;   // printer asked for credit before the job
+  const allWrites = [];
+  held._writeChar.writeValueWithoutResponse = async (bytes) => {
+    allWrites.push(Uint8Array.from(bytes));
+  };
+  held.printImage(blank(576, 5));   // 373 bytes → 19 data chunks of 20 B
+  await new Promise(r => setTimeout(r, 80));
+  const dataChunks = (arr) => arr.filter(w => w.length > 1).length;
+  const credits = (arr) => arr.filter(w => w.length === 1 && w[0] === 0xF0).length;
+  const wroteWhileHeld = dataChunks(allWrites);
+  held._onVendorData(new DataView(new Uint8Array([0x02, 0x51, 0x78]).buffer));
+  await new Promise(r => setTimeout(r, 400));
+  console.log(wroteWhileHeld === 1 && credits(allWrites) === 1 &&
+      !held._awaitingCredit && dataChunks(allWrites) === 19 &&
+      held.state === 'connected'
+    ? '✅ printing pauses while credit is outstanding, resumes on the next status'
+    : `❌ credit wait wrong (held=${wroteWhileHeld}, credits=${credits(allWrites)}, ` +
+      `total=${dataChunks(allWrites)}, state=${held.state})`);
 
   const modesSrc = await (await import('node:fs/promises'))
     .readFile('./src/js/modes.js', 'utf8');

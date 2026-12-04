@@ -329,9 +329,10 @@ Then set `https://your-domain.example/wonderful-api` in Settings → API endpoin
   prints.  A deliberately different prediction still prints immediately.
 * Previews render at 2× and printed pages at 3×, then an exact area-average
   filter downsamples to the head width. An unsharp pass restores edge contrast
-  before gamma/contrast correction and serpentine Floyd–Steinberg dithering to
-  1 bit, so thick strokes stay smooth and thin handwriting survives on 304 dpi
-  thermal paper.
+  before gamma/contrast correction. Line art (text, handwriting, magic square,
+  clock) binarises through a hard threshold — solid strokes, no dot fringe at
+  304 dpi — while photos keep serpentine Floyd–Steinberg dithering
+  (Settings → Print shading, default Auto).
 
 **Native-only in this area:** multiple simultaneous printers with per-printer
 template assignment, and per-template paper-feed/flip-print options. The web

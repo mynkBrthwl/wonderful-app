@@ -103,6 +103,26 @@ export function isCompactHeadPrinter(name = '') {
 /** Raster threshold used when dithering is disabled. */
 const RASTER_THRESHOLD = 150;
 
+/**
+ * Resolves the print shading for a page.
+ *
+ * 'auto' (the default) prints text, handwriting and the reveal drawings
+ * through the crisp threshold path — the Android reference app's speed and
+ * solidity, minus its aliasing, thanks to the 3× supersample — and reserves
+ * Floyd–Steinberg for photo prints, where dot noise is the point.
+ * 'crisp' and 'dither' force one pipeline for every page.
+ *
+ * @param {string} shading 'auto' | 'crisp' | 'dither'
+ * @param {boolean} photo  true when the page is a photo import
+ * @returns {'crisp'|'dither'}
+ */
+export function resolveShading(shading, photo = false) {
+  const s = String(shading || 'auto');
+  if (s === 'dither') return 'dither';
+  if (s === 'crisp') return 'crisp';
+  return photo ? 'dither' : 'crisp';
+}
+
 /* ═══ Halftone pipeline ═══════════════════════════════════════
    Thermal heads are 1-bit. A hard threshold destroys anti-aliased
    pen strokes (they either vanish or go jagged). We instead render
@@ -126,20 +146,20 @@ export function toGrayscale(img) {
 }
 
 /**
- * Serpentine Floyd–Steinberg dithering.
- * @param {Float32Array|Uint8ClampedArray} gray  0..255 luminance
- * @returns {Uint8Array} 1 = black dot, 0 = paper
+ * Shared tone pipeline: unsharp mask, contrast curve, gamma.  Both the
+ * dithered (photo) and the crisp (line art) paths run their luminance
+ * through this before quantising, so a stroke looks the same weight in
+ * either mode.
  */
-export function ditherFS(gray, width, height, opts = {}) {
+function toneMap(gray, width, height, opts = {}) {
   const gamma = opts.gamma ?? 1.15;       // >1 deepens light ink
-  const threshold = opts.threshold ?? 0.5;
   const contrast = opts.contrast ?? 1.25; // crisp ink, clean paper
   const sharpen = opts.sharpen ?? 0.45;   // 0..1, edge crispness
   const n = width * height;
 
   // A small unsharp pass before tone mapping restores the edge contrast
   // lost when the supersampled render is downsampled to the 304 dpi head.
-  // Without it, anti-aliased strokes dither into a grey fringe.
+  // Without it, anti-aliased strokes binarise into a grey fringe.
   let source = gray;
   if (sharpen > 0) {
     const s = new Float32Array(n);
@@ -158,18 +178,25 @@ export function ditherFS(gray, width, height, opts = {}) {
     source = s;
   }
 
-  // Tone-map once, into the same 0..1 space the error is diffused in.
-  // (Diffusing raw luminance while quantising the curved value leaks
-  // positive ink error at the 255 clamp and darkens the paper.)
-  // A gentle S-curve also pushes anti-aliased edges towards pure black
-  // or white, which is what makes 300 dpi line art look sharp rather
-  // than grey and grainy.
+  // Tone-map into the 0..1 space the quantiser consumes.
   const buf = new Float32Array(n);
   for (let i = 0; i < n; i++) {
     let v = Math.max(0, Math.min(255, source[i])) / 255;
     v = Math.max(0, Math.min(1, 0.5 + (v - 0.5) * contrast));
     buf[i] = Math.pow(v, gamma);
   }
+  return buf;
+}
+
+/**
+ * Serpentine Floyd–Steinberg dithering.
+ * @param {Float32Array|Uint8ClampedArray} gray  0..255 luminance
+ * @returns {Uint8Array} 1 = black dot, 0 = paper
+ */
+export function ditherFS(gray, width, height, opts = {}) {
+  const threshold = opts.threshold ?? 0.5;
+  const n = width * height;
+  const buf = toneMap(gray, width, height, opts);
   const out = new Uint8Array(n);
 
   for (let y = 0; y < height; y++) {
@@ -199,12 +226,37 @@ export function ditherFS(gray, width, height, opts = {}) {
 export function packRasterDithered(img, opts = {}) {
   const gray = toGrayscale(img);
   const mask = ditherFS(gray, img.width, img.height, opts);
-  const bpr = (img.width + 7) >> 3;
-  const out = new Uint8Array(bpr * img.height);
-  for (let y = 0; y < img.height; y++) {
+  return packMask(mask, img.width, img.height);
+}
+
+/**
+ * Crisp line-art binarisation: tone-mapped hard threshold, no dot noise.
+ *
+ * The Android reference prints everything through a bare threshold, which
+ * is why its pages look fast and solid; its quality ceiling is the single
+ * bilinear scale, which aliases thin strokes.  This path keeps the web
+ * app's 3× supersample + exact box-average edges and only replaces the
+ * Floyd–Steinberg pass — whose scattered dots are what made handwriting
+ * look grey and grainy on paper.  Anti-aliased edge pixels resolve to
+ * stroke or paper at 304 dpi, which reads as sharp print, not fringe.
+ * @returns {Uint8Array} 1-bpp packed raster, MSB first
+ */
+export function packRasterCrisp(img, opts = {}) {
+  const gray = toGrayscale(img);
+  const buf = toneMap(gray, img.width, img.height, opts);
+  const threshold = opts.threshold ?? 0.5;
+  const mask = new Uint8Array(buf.length);
+  for (let i = 0; i < buf.length; i++) mask[i] = buf[i] < threshold ? 1 : 0;
+  return packMask(mask, img.width, img.height);
+}
+
+function packMask(mask, width, height) {
+  const bpr = (width + 7) >> 3;
+  const out = new Uint8Array(bpr * height);
+  for (let y = 0; y < height; y++) {
     const row = y * bpr;
-    for (let x = 0; x < img.width; x++) {
-      if (mask[y * img.width + x]) out[row + (x >> 3)] |= 0x80 >> (x & 7);
+    for (let x = 0; x < width; x++) {
+      if (mask[y * width + x]) out[row + (x >> 3)] |= 0x80 >> (x & 7);
     }
   }
   return out;
@@ -231,9 +283,14 @@ export function escposRaster(img, opts = {}) {
   out[p++] = height & 0xFF;
   out[p++] = (height >> 8) & 0xFF;
 
-  const raster = o.dither === false
-    ? packRaster(img, o.threshold ?? RASTER_THRESHOLD)
-    : packRasterDithered(img, o);
+  // Shading selection: `crisp` = tone-mapped hard threshold (line art),
+  // `dither: false` = legacy raw threshold, otherwise Floyd–Steinberg
+  // (photos and gradients).
+  const raster = o.crisp
+    ? packRasterCrisp(img, o)
+    : o.dither === false
+      ? packRaster(img, o.threshold ?? RASTER_THRESHOLD)
+      : packRasterDithered(img, o);
   out.set(raster, p);
   p += raster.length;
 
@@ -255,9 +312,11 @@ export function tsplBitmap(img, labelWidthMm = 58, opts = {}) {
   const { width, height } = img;
   const bytesPerRow = (width + 7) >> 3;
   const labelHeightMm = Math.max(20, Math.round(labelWidthMm * height / Math.max(1, width)));
-  const raster = o.dither === false
-    ? packRaster(img, o.threshold ?? 128)
-    : packRasterDithered(img, o);
+  const raster = o.crisp
+    ? packRasterCrisp(img, o)
+    : o.dither === false
+      ? packRaster(img, o.threshold ?? 128)
+      : packRasterDithered(img, o);
   const compressed = codeTSPL(raster);
 
   const head = `SIZE ${labelWidthMm} mm,${labelHeightMm} mm\r\n` +
@@ -436,6 +495,8 @@ export class PrinterService extends Emitter {
     // a page is sent), so the default job is feed-only.
     this.cutPaper = false;
     this.density = 2;
+    /** 'auto' | 'crisp' | 'dither' — see resolveShading(). */
+    this.printShading = 'auto';
     this.printContrast = 1.25;
     this.printGamma = 1.15;
     this.printSharpen = 0.45;
@@ -463,6 +524,14 @@ export class PrinterService extends Emitter {
     this._writeDelayMs = 0;
     this._preferNoResponse = true;
     this._paceAdapted = false;
+
+    // Vendor BLE flow control (from the reference printer SDK): the printer
+    // sends a 3-byte status packet starting 0x02 on the notify characteristic
+    // and waits for a 0xF0 credit byte before taking the next chunk.
+    // _flowSeen flips on the first status packet, so printers that do not
+    // use the handshake keep the pure timed pacing.
+    this._flowSeen = false;
+    this._awaitingCredit = false;
 
     // Guards against a repeated trigger (iOS/Bluefy quirk) re-sending the
     // same page over and over.
@@ -589,6 +658,8 @@ export class PrinterService extends Emitter {
       this._job = null;
       this._jobOffset = 0;
       this.batteryPercent = -1;
+      this._flowSeen = false;
+      this._awaitingCredit = false;
       // A drop mid-transfer means the link could not keep up: slow down.
       if (this._pumping) this._degradePacing();
       this._setState('disconnected', 'Printer disconnected');
@@ -609,16 +680,18 @@ export class PrinterService extends Emitter {
     this._queue.length = 0;
     this._job = null;
     this._jobOffset = 0;
+    this._flowSeen = false;
+    this._awaitingCredit = false;
   }
 
   /**
-   * After a mid-print drop, halve the write size and double the gap.  iOS
-   * controllers silently overflow on long no-response streams, so backing
-   * off is what keeps the reconnected link stable.
+   * After a mid-print drop, go back to the vendor chunk and double the
+   * gap.  iOS controllers silently overflow on long no-response streams,
+   * so backing off is what keeps the reconnected link stable.
    */
   _degradePacing() {
     if (this.transport !== 'ble') return;
-    this._bleChunkSize = Math.max(20, Math.floor((this._bleChunkSize || 20) / 2));
+    this._bleChunkSize = 20;
     this._writeDelayMs = Math.min(15, Math.max(3, Math.round((this._writeDelayMs || 2) * 2)));
     this._paceAdapted = true;
   }
@@ -761,34 +834,28 @@ export class PrinterService extends Emitter {
       }
       if (!writeChar) throw new Error('No writable characteristic found');
 
-      // Pick the write style and chunk size.  Large no-response writes cut
-      // BLE round-trips on Android; iOS/Bluefy gets smaller chunks so its
-      // controller buffer does not overflow and drop the link.
+      // Pick the write style and chunk size.
+      //
+      // The vendor BLE stack (byte-verified from the reference printer SDK)
+      // writes 20-byte chunks and gates every further chunk on the printer's
+      // 0x02 status packet, answered with a 0xF0 credit.  Larger no-response
+      // writes overrun the RX buffer of cheap firmware, which then resets
+      // mid-page — the printer appears to switch itself off while printing.
+      // That is why 40/64-byte "faster" chunks had to go: the head only
+      // consumes one row every ~50 ms anyway, so 20 B @ 4 ms keeps up with
+      // the motor while matching what the firmware actually buffers.
       const noResp = !!(writeChar.properties?.writeWithoutResponse &&
         writeChar.writeValueWithoutResponse);
       const withResp = !!(writeChar.properties?.write && writeChar.writeValueWithResponse);
-      const ios = this._isIos();
       this._preferNoResponse = noResp;
-      
+
       // Respect the characteristic's maximum value length to prevent printer crashes
       const maxCharLength = writeChar.maxValueLength || 512;
-      
+
       if (noResp) {
         if (!this._paceAdapted) {
-          // Pace below what the print head consumes, but fast enough that a
-          // 2-inch page does not crawl.  Only genuine 203 dpi / 384-dot
-          // pocket printers need the very small chunks.
-          const compact = isCompactHeadPrinter(this.deviceName);
-          if (compact) {
-            this._bleChunkSize = Math.min(maxCharLength, 20);
-            this._writeDelayMs = 8;
-          } else if (this.isVendorPrinter) {
-            this._bleChunkSize = Math.min(maxCharLength, ios ? 40 : 120);
-            this._writeDelayMs = 4;
-          } else {
-            this._bleChunkSize = Math.min(maxCharLength, ios ? 40 : 64);
-            this._writeDelayMs = 5;
-          }
+          this._bleChunkSize = Math.min(maxCharLength, 20);
+          this._writeDelayMs = 4;
         }
       } else {
         this._bleChunkSize = Math.min(maxCharLength, 20);
@@ -892,20 +959,59 @@ export class PrinterService extends Emitter {
   /**
    * Handles a reply from the printer.
    *
+   * First come the transport bytes: the vendor BLE stack sends a 3-byte
+   * status packet starting 0x02 whenever the printer is ready for the next
+   * chunk, and the host must answer with a 0xF0 credit.  A host that
+   * streams past unanswered status packets overruns the printer's RX
+   * buffer — cheap firmware reacts by resetting, which is exactly the
+   * "printer switches itself off when Print is pressed" failure.  The
+   * handshake is therefore honoured for every BLE printer, whether or not
+   * it is a known vendor family.
+   *
    * The battery percentage is read from the last byte of the vendor
    * `10 FF 50 F1` reply.  On a printer that does not speak that protocol
    * the notification carries something else entirely, so the reply is
    * only interpreted as a battery level for a known vendor printer.
    */
   _onVendorData(data) {
-    if (!data || !data.length) return;
+    if (!data) return;
+    // Web Bluetooth delivers a DataView here, the serial reader a Uint8Array.
+    const len = data.byteLength ?? data.length;
+    if (!len) return;
+    const first = data.getUint8 ? data.getUint8(0) : (data[0] & 0xFF);
+    if (first === 0x02 && this.transport === 'ble') {
+      this._flowSeen = true;
+      this._awaitingCredit = true;
+      this._grantCredit();
+      return;
+    }
     if (!this.isVendorPrinter) return;
-    const pct = data[data.length - 1] & 0xFF;
+    const pct = data.getUint8 ? data.getUint8(len - 1) : (data[len - 1] & 0xFF);
     if (pct <= 100) {
       this.batteryPercent = pct;
       this.emit('battery', pct);
       this.emit('state', this.snapshot());
     }
+  }
+
+  /**
+   * Answers a printer status packet with the 0xF0 credit byte, using the
+   * same write style the job data uses.  A failed credit is harmless: the
+   * printer repeats its status packet, and _pump() stops waiting after a
+   * short timeout either way.
+   */
+  async _grantCredit() {
+    const ch = this._writeChar;
+    if (!ch) { this._awaitingCredit = false; return; }
+    try {
+      const credit = new Uint8Array([0xF0]);
+      if (ch.properties?.writeWithoutResponse && ch.writeValueWithoutResponse) {
+        await ch.writeValueWithoutResponse(credit);
+      } else if (ch.writeValueWithResponse) {
+        await ch.writeValueWithResponse(credit);
+      }
+    } catch (_) {}
+    this._awaitingCredit = false;
   }
 
   /* ── Sending ───────────────────────────────────────────── */
@@ -927,10 +1033,13 @@ export class PrinterService extends Emitter {
 
   _chunkSize() {
     if (this.transport === 'serial') return 512;
-    
-    // Respect the characteristic's maximum value length to prevent printer crashes
+
+    // Hard cap at the vendor BLE chunk size.  Larger no-response writes
+    // overrun cheap firmware's RX buffer and reset the printer mid-page,
+    // so no code path may negotiate its way past 20 bytes; maxValueLength
+    // can narrow it further.
     const maxCharLength = this._writeChar?.maxValueLength || 512;
-    return Math.min(maxCharLength, Math.max(20, this._bleChunkSize || 20));
+    return Math.min(maxCharLength, 20);
   }
 
   async _pump() {
@@ -970,6 +1079,16 @@ export class PrinterService extends Emitter {
         if (this._jobOffset >= this._job.length) {
           this._job = null;
           this._jobOffset = 0;
+        }
+        // Vendor flow control: hold the next chunk while the printer is
+        // waiting for its 0xF0 credit.  Only printers that actually sent a
+        // status packet pause here, and never longer than 300 ms — a lost
+        // credit must not stall a page.
+        if (this.transport !== 'serial' && this._flowSeen && this._awaitingCredit) {
+          const waitStart = Date.now();
+          while (this._awaitingCredit && Date.now() - waitStart < 300) {
+            await new Promise(r => setTimeout(r, 10));
+          }
         }
         const delay = this.transport === 'serial' ? 8 : this._writeDelayMs;
         if (delay > 0) await new Promise(r => setTimeout(r, delay));
@@ -1037,8 +1156,10 @@ export class PrinterService extends Emitter {
       source = scaleImageData(img, width, targetH);
     }
 
+    const dither = resolveShading(this.printShading, meta?.photo === true) === 'dither';
     const halftone = {
-      dither: true,
+      dither,
+      crisp: !dither,
       contrast: this.printContrast ?? 1.25,
       gamma: this.printGamma ?? 1.15,
       sharpen: this.printSharpen ?? 0.45,
@@ -1123,6 +1244,8 @@ export class PrinterService extends Emitter {
     this._clearGatt();
     this._port = null; this._writer = null; this._reader = null;
     this.batteryPercent = -1;
+    this._flowSeen = false;
+    this._awaitingCredit = false;
     this._setState('disconnected', 'Disconnected');
   }
 
@@ -1141,6 +1264,7 @@ export class PrinterService extends Emitter {
       transport: this.transport,
       isVendorPrinter: this.isVendorPrinter,
       printWidthDots: this.printWidthDots,
+      printShading: this.printShading,
       protocol: this.protocol,
       remembered: this.remembered,
       cutPaper: this.cutPaper,
