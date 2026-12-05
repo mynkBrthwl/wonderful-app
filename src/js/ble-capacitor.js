@@ -73,6 +73,16 @@ const BleBridge = {
   async writeWithoutResponse(options) {
     await nativePlugin().writeWithoutResponse({ ...options, value: dataViewToHex(options.value) });
   },
+  /**
+   * Negotiated ATT MTU.  The native plugin reports the maximum *write*
+   * value plus the 3-byte ATT header, so subtracting 3 gives the largest
+   * payload a characteristic write can carry.  Without this the web layer
+   * assumes 512 and either overruns a small MTU or crawls at 20 bytes.
+   */
+  async getMtu({ deviceId }) {
+    const result = await nativePlugin().getMtu({ deviceId });
+    return Number(result?.value) || 23;
+  },
   async getConnectedDevices(options) {
     return nativePlugin().getConnectedDevices(options);
   },
@@ -130,11 +140,15 @@ function hexToDataView(hex) {
   return new DataView(bytes.buffer);
 }
 
+const HEX = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, '0'));
+
 function dataViewToHex(value) {
   const view = toDataView(value);
   const bytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+  // A 65 KB page is converted to hex on every chunk; a looked-up table is
+  // several times faster than per-byte toString/padStart on the iOS WebView.
   let hex = '';
-  for (const byte of bytes) hex += byte.toString(16).padStart(2, '0');
+  for (let i = 0; i < bytes.length; i++) hex += HEX[bytes[i]];
   return hex;
 }
 
@@ -165,7 +179,7 @@ function toDataView(value) {
  * BluetoothRemoteGATTCharacteristic that printer.js expects.
  */
 class NativeCharacteristic {
-  constructor(deviceId, serviceUuid, raw) {
+  constructor(deviceId, serviceUuid, raw, maxValueLength = 0) {
     this.deviceId = deviceId;
     this.serviceUuid = serviceUuid;
     this.uuid = raw.uuid;
@@ -178,8 +192,13 @@ class NativeCharacteristic {
       indicate: !!p.indicate,
       broadcast: !!p.broadcast
     };
-    // Expose maxValueLength for Web Bluetooth compatibility
-    this.maxValueLength = raw.maxValueLength || 512; // Default to 512 for safety
+    // The negotiated payload size, not a hard-coded 512.  A 23-byte MTU
+    // (20-byte payload) is common on cheap printer firmware; writing 182
+    // bytes to it fails, while always writing 20 bytes makes pages crawl.
+    this.maxValueLength = Math.max(
+      20,
+      Number(maxValueLength) || Number(raw.maxValueLength) || 512
+    );
     this._listeners = new Set();
     this._notifying = false;
   }
@@ -256,10 +275,11 @@ class NativeCharacteristic {
 
 /** A GATT service exposing characteristics through the native plugin. */
 class NativeService {
-  constructor(deviceId, raw) {
+  constructor(deviceId, raw, maxValueLength = 0) {
     this.deviceId = deviceId;
     this.uuid = raw.uuid;
     this._raw = raw;
+    this._maxValueLength = maxValueLength;
   }
 
   async getCharacteristics() {
@@ -282,7 +302,8 @@ class NativeService {
         }
       } catch (_) {}
     }
-    return list.map((c) => new NativeCharacteristic(this.deviceId, this.uuid, c));
+    return list.map((c) =>
+      new NativeCharacteristic(this.deviceId, this.uuid, c, this._maxValueLength));
   }
 
   async getCharacteristic(uuid) {
@@ -321,9 +342,16 @@ class NativeBluetoothDevice {
     try {
       await client.discoverServices({ deviceId: this.id });
     } catch (_) {}
+    // Ask CoreBluetooth for the negotiated MTU so the writer can use the
+    // full 182-byte payload instead of the old 20-byte crawl.
+    let payload = 20;
+    try {
+      const mtu = await client.getMtu({ deviceId: this.id });
+      if (mtu >= 23) payload = Math.min(512, mtu - 3);
+    } catch (_) {}
     const result = await client.getServices({ deviceId: this.id });
     const services = result?.services || [];
-    const serviceObjects = services.map((s) => new NativeService(this.id, s));
+    const serviceObjects = services.map((s) => new NativeService(this.id, s, payload));
 
     return {
       connected: true,

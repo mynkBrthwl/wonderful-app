@@ -52,7 +52,13 @@ export function isBlePrinterName(name = '') {
  */
 export const VENDOR_COMMAND_NAMES = [
   'A50', 'A80', 'A81', 'L11', 'L12', 'L2', 'L3', 'L4', 'L50', 'L80', 'L90',
-  'SEZNIK', 'NEXA'
+  'SEZNIK', 'NEXA',
+  // Other names used by the LuckPrinter / Lujiang SDK family (the same
+  // firmware the reference app drives): DP-/LuckP-/MiniPocketPrinter and
+  // the rebrands sold as C&Co, Crafts, Tronic and Lidl.  They all speak
+  // the `10 FF` job wrapper; leaving them out gave them a bare raster that
+  // the firmware ignored.
+  'DP-', 'LUCK', 'LJ', 'C&CO', 'CRAFTS', 'TRONIC', 'LIDL', '3128', 'L1S'
 ];
 
 /**
@@ -105,6 +111,50 @@ export function isCompactHeadPrinter(name = '') {
 
 /** Raster threshold used when dithering is disabled. */
 const RASTER_THRESHOLD = 150;
+
+/** Rows fed after a page.  ~17 mm at 304 dpi, enough to clear the roller. */
+export const PRINT_FEED_DOTS = 200;
+
+/**
+ * Largest single BLE write the app will negotiate.
+ *
+ * A 304 dpi / 576-dot page is ~65 KB of raster.  Sending it 20 bytes at a
+ * time (the old default) is ~3,250 GATT round-trips; on iOS that is the
+ * 30-60 second "slow printing" complaint.  BLE 4.2+ negotiates an ATT MTU
+ * of 185 on these printers, giving 182 usable payload bytes.  With-response
+ * writes of that size are ACKed by the link layer, so they are both fast
+ * and reliable — no dropped chunks, no corrupt raster.
+ */
+export const BLE_MAX_CHUNK = 182;
+
+/** Conservative payload for the vendor credit-paced BLE firmware. */
+export const BLE_SAFE_CHUNK = 20;
+
+/**
+ * No-response payload and inter-chunk gap used by the reference
+ * LuckPrinter driver (128 B / 6 ms over CoreBluetooth).  ACK-free writes
+ * are what make a page print in seconds instead of tens of seconds, but
+ * the printer's RX buffer is small, so the gap is not optional.
+ */
+export const BLE_NO_RESP_CHUNK = 128;
+export const BLE_NO_RESP_DELAY = 6;
+
+/**
+ * Firmware settle times between the protocol's command groups, in ms.
+ * The reference implementation pauses after enable, after the wake burst,
+ * after the raster and before closing the job.  Concatenating the whole
+ * sequence into one non-stop BLE stream makes the firmware's session
+ * state machine reset under load — the "printer switches off on Print"
+ * failure.  These gaps cost ~1 s per page and make the job reliable.
+ */
+export const JOB_GAPS = {
+  density: 200,
+  wake: 300,
+  enable: 300,
+  raster: 1500,
+  feed: 300,
+  stop: 1000
+};
 
 /**
  * Chooses the GATT write type for a link.
@@ -272,8 +322,25 @@ export function packRasterCrisp(img, opts = {}) {
   // between a solid 2-dot stroke and a broken one.  The slight ink bias
   // keeps handwriting weight without fattening the paper.
   const threshold = opts.threshold ?? 0.45;
+  // Real ink does not have a mathematically smooth edge.  At 304 dpi a
+  // ±4 % threshold wobble on the anti-aliased boundary makes the edge
+  // break and reform by a dot — the look of a fibre-tip pen on thermal
+  // paper — while solid interiors (0) and clean paper (1) are untouched.
+  const edgeNoise = opts.edgeNoise ?? 0.04;
+  const width = img.width;
   const mask = new Uint8Array(buf.length);
-  for (let i = 0; i < buf.length; i++) mask[i] = buf[i] < threshold ? 1 : 0;
+  for (let i = 0; i < buf.length; i++) {
+    let n = 0;
+    if (edgeNoise > 0) {
+      const x = i % width;
+      const y = (i / width) | 0;
+      let h = Math.imul(x + 1, 0x27d4eb2d) ^ Math.imul(y + 1, 0x165667b1);
+      h = Math.imul(h ^ (h >>> 15), 0x85ebca6b);
+      h ^= h >>> 13;
+      n = (((h >>> 0) / 4294967296) - 0.5) * edgeNoise;
+    }
+    mask[i] = buf[i] + n < threshold ? 1 : 0;
+  }
   return packMask(mask, img.width, img.height);
 }
 
@@ -326,9 +393,13 @@ export function escposRaster(img, opts = {}) {
 
   // Trail the page with enough feed to clear the head AND push the paper
   // past the tear bar: three line feeds, then ESC J 200 (~17 mm at 304 dpi).
-  // A 120-dot tail left the last lines stuck under the roller.
-  out[p++] = 0x0A; out[p++] = 0x0A; out[p++] = 0x0A;   // 3 lines
-  out[p++] = 0x1B; out[p++] = 0x4A; out[p++] = 200;   // ESC J 200
+  // A 120-dot tail left the last lines stuck under the roller.  The print
+  // path asks for `feed: false` and sends paperFeed() as its own protocol
+  // segment, so the firmware can drain the raster before the feed arrives.
+  if (o.feed !== false) {
+    out[p++] = 0x0A; out[p++] = 0x0A; out[p++] = 0x0A;   // 3 lines
+    out[p++] = 0x1B; out[p++] = 0x4A; out[p++] = 200;   // ESC J 200
+  }
   // A cut command is meaningless on a pocket printer without a cutter and
   // some firmware mis-reads GS V as a reset/shutdown.  It is therefore
   // opt-in: the default is feed-only so the page can be torn off by hand.
@@ -389,6 +460,11 @@ export function batteryQuery() { return new Uint8Array([0x10, 0xFF, 0x50, 0xF1])
  */
 export function printerWakeup() { return new Uint8Array(12); }
 export function startPrintJob() { return new Uint8Array([0x10, 0xFF, 0xF1, 0x03]); }
+
+/** Feed `dots` rows (ESC J), the reference SDK's endLineDot default. */
+export function paperFeed(dots = 80) {
+  return new Uint8Array([0x1B, 0x4A, Math.max(1, Math.min(255, Math.round(dots) || 80))]);
+}
 export function stopPrintJob() { return new Uint8Array([0x10, 0xFF, 0xF1, 0x45]); }
 
 /** Vendor command: auto power-off after `minutes` (0 = never). */
@@ -400,9 +476,17 @@ export function getShutTime() { return new Uint8Array([0x10, 0xFF, 0x13]); }
 export function printerStatus() { return new Uint8Array([0x10, 0xFF, 0x40]); }
 export function selfTest() { return new Uint8Array([0x10, 0xFF, 0xF4]); }
 
-/** Vendor command: set print density. */
+/**
+ * Vendor command: set print density.
+ *
+ * The firmware only accepts 0..2 (light / normal / dark).  The Settings UI
+ * uses 1..3, so the app maps it down before it gets here; clamping again
+ * protects callers from writing an out-of-range value, which some heads
+ * treat as maximum heat (excessive current draw and a brown-out reset).
+ */
 export function setDensity(density) {
-  return new Uint8Array([0x10, 0xFF, 0x10, 0x00, density & 0xFF]);
+  const n = Math.max(0, Math.min(2, Math.round(Number(density)) || 0));
+  return new Uint8Array([0x10, 0xFF, 0x10, 0x00, n]);
 }
 
 /**
@@ -566,7 +650,17 @@ export class PrinterService extends Emitter {
     // treats the GS V cut bytes as a reset (the printer powers off the moment
     // a page is sent), so the default job is feed-only.
     this.cutPaper = false;
-    this.density = 2;
+    // Protocol density: 0 light / 1 normal / 2 dark.  The Settings UI
+    // shows 1..3 and is mapped down before it reaches this field.
+    this.density = 1;
+    /**
+     * Job framing for the page: 'auto' uses the vendor `10 FF F1` job only
+     * for recognised printer families, 'standard' always sends a bare
+     * ESC/POS page, and 'vendor' forces the vendor wrapper.  Sending the
+     * vendor job to an unknown printer is what made some printers switch
+     * themselves off the moment Print was pressed.
+     */
+    this.jobFraming = 'auto';
     /** 'auto' | 'crisp' | 'dither' — see resolveShading(). */
     this.printShading = 'auto';
     this.printContrast = 1.25;
@@ -585,11 +679,12 @@ export class PrinterService extends Emitter {
     this._keepReading = false;
 
     // Outgoing jobs are kept whole and sliced by _pump().  Slicing late lets
-    // the chunk size adapt (20 B → 180 B) without re-splitting already queued
-    // data, which is what makes BLE printing so slow on Android.
+    // the chunk size adapt (20 B → 182 B) without re-splitting already queued
+    // data, which is what makes BLE printing so slow on iOS.
     this._queue = [];
     this._job = null;
     this._jobOffset = 0;
+    this._jobGap = 0;
     this._pumping = false;
 
     this._bleChunkSize = 20;
@@ -776,8 +871,8 @@ export class PrinterService extends Emitter {
    */
   _degradePacing() {
     if (this.transport !== 'ble') return;
-    this._bleChunkSize = 20;
-    this._writeDelayMs = Math.min(15, Math.max(3, Math.round((this._writeDelayMs || 2) * 2)));
+    this._bleChunkSize = BLE_SAFE_CHUNK;
+    this._writeDelayMs = Math.min(15, Math.max(4, Math.round((this._writeDelayMs || 2) * 2)));
     this._paceAdapted = true;
   }
 
@@ -921,13 +1016,10 @@ export class PrinterService extends Emitter {
 
       // Pick the write style and chunk size.
       //
-      // The vendor BLE stack (byte-verified from the reference printer SDK)
-      // writes 20-byte chunks and gates every further chunk on the printer's
-      // 0x02 status packet, answered with a 0xF0 credit.  Larger no-response
-      // writes overrun the RX buffer of cheap firmware, which then resets
-      // mid-page — the printer appears to switch itself off while printing.
-      // The head only consumes one row every ~50 ms anyway, so 20 B keeps up
-      // with the motor while matching what the firmware actually buffers.
+      // The vendor BLE stack gates no-response writes on the printer's
+      // 0x02 status packet, answered with a 0xF0 credit.  The ACKed
+      // (with-response) path is paced by the link layer itself and can use
+      // the full negotiated MTU; this is both fast and lossless on iOS.
       const noResp = !!(writeChar.properties?.writeWithoutResponse &&
         writeChar.writeValueWithoutResponse);
       const withResp = !!(writeChar.properties?.write && writeChar.writeValueWithResponse);
@@ -936,19 +1028,32 @@ export class PrinterService extends Emitter {
       });
       this._preferNoResponse = writeType === 'noresp';
 
-      // Respect the characteristic's maximum value length to prevent printer crashes
-      const maxCharLength = writeChar.maxValueLength || 512;
+      // Respect the characteristic's maximum value length to prevent printer crashes.
+      //
+      // The native iOS bridge now exposes the negotiated ATT MTU (the stock
+      // Web Bluetooth property `maxValueLength` is not part of the spec and
+      // used to default to 512, which was both unsafe and pointless because
+      // every write was then capped at 20 anyway).
+      const maxCharLength = Math.max(
+        BLE_SAFE_CHUNK,
+        Math.min(Number(writeChar.maxValueLength) || 512, BLE_MAX_CHUNK)
+      );
 
       if (writeType === 'noresp') {
         if (!this._paceAdapted) {
-          this._bleChunkSize = 20;
-          this._writeDelayMs = 4;
+          // Reference driver values (CoreBluetooth / Web Bluetooth):
+          // 128-byte ACK-free writes with a 6 ms gap.  The old 20-byte cap
+          // made every page ~3,000 round-trips; 128 B with pacing is both
+          // fast and inside the firmware's RX buffer.
+          this._bleChunkSize = Math.min(maxCharLength, BLE_NO_RESP_CHUNK);
+          this._writeDelayMs = BLE_NO_RESP_DELAY;
         }
       } else {
-        this._bleChunkSize = 20;
-        // With-response writes are ACKed by the link layer, which paces
-        // the link on top of the small gap.
-        this._writeDelayMs = writeType === 'withresp' ? 2 : 8;
+        // With-response: the link layer ACKs every packet, so the full
+        // negotiated MTU is safe.  A small gap still gives the printer's
+        // application buffer time to drain between ATT acks.
+        this._bleChunkSize = maxCharLength;
+        this._writeDelayMs = 2;
       }
 
       this._reconnectAttempts = 0;
@@ -966,6 +1071,7 @@ export class PrinterService extends Emitter {
       this._queue.length = 0;
       this._job = null;
       this._jobOffset = 0;
+      this._jobGap = 0;
       this._setState('disconnected', err.message || 'Connection failed');
       throw err;
     }
@@ -990,10 +1096,10 @@ export class PrinterService extends Emitter {
   /* ── Classic Bluetooth SPP (Android native, fast path) ── */
 
   /**
-   * Connects a bonded classic-Bluetooth printer over RFCOMM.  The BLE
-   * firmware of these printers is credit-paced at 20 bytes (~30 s per
-   * page); the classic SPP stack takes 512-byte chunks — the fast path
-   * the Android reference apps use.  iOS cannot open RFCOMM sockets.
+   * Connects a bonded classic-Bluetooth printer over RFCOMM.  BLE still
+   * needs per-chunk pacing and the credit handshake; classic SPP takes
+   * 512-byte chunks with no GATT round-trips — the fast path the Android
+   * reference apps use.  iOS cannot open RFCOMM sockets.
    * @param {{name?: string, address: string}} device a bonded device
    */
   async connectSppDevice(device) {
@@ -1125,7 +1231,10 @@ export class PrinterService extends Emitter {
     const len = data.byteLength ?? data.length;
     if (!len) return;
     const first = data.getUint8 ? data.getUint8(0) : (data[0] & 0xFF);
-    if (first === 0x02 && this.transport === 'ble') {
+    // A 3-byte packet starting 0x02 is the credit request.  A 2-byte
+    // 0x02 <pct> packet is the battery reply (10 FF 50 F1); treating that
+    // as a credit request injected a stray 0xF0 into the raster stream.
+    if (first === 0x02 && len >= 3 && this.transport === 'ble') {
       this._flowSeen = true;
       this._awaitingCredit = true;
       this._grantCredit();
@@ -1164,15 +1273,31 @@ export class PrinterService extends Emitter {
 
   /**
    * Queues bytes for the printer. Jobs are kept whole; _pump() slices them
-   * with the negotiated chunk size (20 B … 180 B for BLE, 512 B serial).
+   * with the negotiated chunk size (20 B … 182 B for BLE, 512 B serial).
    */
   send(bytes) {
+    return this.sendSegments([{ bytes }]);
+  }
+
+  /**
+   * Queues a job as ordered segments with a firmware settle gap after each
+   * one.  The printer processes the vendor job as a state machine; the
+   * pauses keep a burst of raster data from overrunning the command stage.
+   *
+   * @param {Array<{bytes: Uint8Array, gap?: number}>} segments
+   */
+  sendSegments(segments) {
     if (!this.connected) {
       this.emit('error', 'Printer not connected');
       return false;
     }
-    if (!bytes?.length) return true;
-    this._queue.push(bytes);
+    let queued = false;
+    for (const seg of segments || []) {
+      if (!seg?.bytes?.length) continue;
+      this._queue.push({ bytes: seg.bytes, gap: Math.max(0, Number(seg.gap) || 0) });
+      queued = true;
+    }
+    if (!queued) return true;
     this._pump();
     return true;
   }
@@ -1180,13 +1305,19 @@ export class PrinterService extends Emitter {
   _chunkSize() {
     if (this.transport === 'serial' || this.transport === 'spp') return 512;
 
-    // Hard cap at 20 bytes for BLE.  This is not conservatism — the
-    // printer's BLE firmware only buffers about 20 bytes between credit
-    // packets (which is why the vendor SDK writes 20-byte chunks over
-    // BLE).  180-byte chunks delivered a corrupt raster and the printer
-    // printed nothing; 20 bytes prints.  Serial keeps 512.
-    const maxCharLength = this._writeChar?.maxValueLength || 512;
-    return Math.min(maxCharLength, 20);
+    // BLE payload is negotiated at connect: the full ACKed MTU on the
+    // with-response path (native iOS), or 128 bytes on the paced
+    // no-response path.  `_degradePacing()` lowers this after a bad link.
+    // The characteristic limit is still honoured so an older 23-byte MTU
+    // can never receive a 182-byte write.
+    const maxCharLength = Math.max(
+      BLE_SAFE_CHUNK,
+      Math.min(Number(this._writeChar?.maxValueLength) || 512, BLE_MAX_CHUNK)
+    );
+    return Math.max(
+      BLE_SAFE_CHUNK,
+      Math.min(maxCharLength, Number(this._bleChunkSize) || BLE_SAFE_CHUNK)
+    );
   }
 
   async _pump() {
@@ -1196,7 +1327,9 @@ export class PrinterService extends Emitter {
     try {
       while (true) {
         if (!this._job) {
-          this._job = this._queue.shift() || null;
+          const entry = this._queue.shift();
+          this._job = entry?.bytes || null;
+          this._jobGap = entry?.gap || 0;
           this._jobOffset = 0;
           if (!this._job) break;
         }
@@ -1213,11 +1346,13 @@ export class PrinterService extends Emitter {
             await this._writeGatt(chunk);
           } catch (err) {
             // Whether the link rejected the size or its buffer filled up,
-            // the safe recovery is the same: drop to the firmware's
-            // 20-byte payload, add a little pacing and retry this chunk.
-            if (step > 20) {
-              this._bleChunkSize = 20;
-              this._writeDelayMs = Math.max(this._writeDelayMs || 0, 6);
+            // halve the payload and retry this chunk.  A failed 182-byte
+            // write steps down to 91, then 45, then the firmware-safe 20;
+            // each retry re-sends the same offset, so no bytes are lost or
+            // duplicated.  Only after 20 bytes fails is the link broken.
+            if (step > BLE_SAFE_CHUNK) {
+              this._bleChunkSize = Math.max(BLE_SAFE_CHUNK, Math.floor(step / 2));
+              this._writeDelayMs = Math.max(this._writeDelayMs || 0, 4);
               continue;
             }
             throw err;
@@ -1226,8 +1361,11 @@ export class PrinterService extends Emitter {
 
         this._jobOffset = end;
         if (this._jobOffset >= this._job.length) {
+          const gap = this._jobGap;
           this._job = null;
           this._jobOffset = 0;
+          this._jobGap = 0;
+          if (gap > 0) await new Promise(r => setTimeout(r, gap));
         }
         // Vendor flow control: hold the next chunk while the printer is
         // waiting for its 0xF0 credit.  Only printers that actually sent a
@@ -1249,6 +1387,7 @@ export class PrinterService extends Emitter {
       this._queue.length = 0;
       this._job = null;
       this._jobOffset = 0;
+      this._jobGap = 0;
       this._degradePacing();
       this._setState('disconnected', `Write failed: ${err.message}`);
       this.emit('error', err.message);
@@ -1277,6 +1416,59 @@ export class PrinterService extends Emitter {
   }
 
   /* ── High-level print ──────────────────────────────────── */
+
+  /**
+   * True when the page should travel inside the vendor `10 FF F1` job.
+   *
+   * The vendor wrapper is only safe on firmware that understands it.  On a
+   * standard ESC/POS printer those bytes can be interpreted as a reset or
+   * shutdown (the printer turns itself off the moment Print is pressed).
+   * `auto` keeps the wrapper for the known vendor families and sends a
+   * plain page everywhere else; the Settings choice can override it.
+   */
+  usesVendorJob() {
+    if (this.jobFraming === 'vendor') return true;
+    if (this.jobFraming === 'standard') return false;
+    return this.isVendorPrinter;
+  }
+
+  /**
+   * Builds the ordered wire segments for one page.
+   *
+   * `page` contains only the raster (or text body); the feed is a separate
+   * segment so the firmware can finish the bitmap before it is asked to
+   * advance.  Each segment carries the settle gap from JOB_GAPS.
+   */
+  _frameSegments(page, { feedDots = 0 } = {}) {
+    const vendor = this.usesVendorJob();
+    const segments = [];
+    if (vendor) {
+      segments.push({ bytes: setDensity(this.density), gap: JOB_GAPS.density });
+      segments.push({ bytes: printerWakeup(), gap: JOB_GAPS.wake });
+      segments.push({ bytes: startPrintJob(), gap: JOB_GAPS.enable });
+    }
+    // The raster settle gap is a vendor-firmware requirement.  A standard
+    // ESC/POS printer consumes the page from its own buffer and does not
+    // need the app to hold the link open.
+    segments.push({
+      bytes: page,
+      gap: vendor && feedDots > 0 ? JOB_GAPS.raster : 0
+    });
+    if (feedDots > 0) {
+      segments.push({ bytes: paperFeed(feedDots), gap: JOB_GAPS.feed });
+    }
+    if (vendor) segments.push({ bytes: stopPrintJob(), gap: JOB_GAPS.stop });
+    return segments;
+  }
+
+  /** Concatenated job (used by callers that need the raw byte stream). */
+  _framePage(page) {
+    const parts = this._frameSegments(page).map(s => s.bytes);
+    const out = new Uint8Array(parts.reduce((n, b) => n + b.length, 0));
+    let o = 0;
+    for (const b of parts) { out.set(b, o); o += b.length; }
+    return out;
+  }
 
   /**
    * Prints an image, scaling it to the configured head width first.
@@ -1317,9 +1509,12 @@ export class PrinterService extends Emitter {
       sharpen: this.printSharpen ?? 0.45,
       cut: this.cutPaper === true
     };
-    const bytes = this.protocol === 'tspl'
+    // TSPL is a label language, not an ESC/POS raster, so it never travels
+    // inside the vendor job wrapper.
+    const isTspl = this.protocol === 'tspl';
+    const bytes = isTspl
       ? tsplBitmap(source, this.labelWidthMm, halftone)
-      : escposRaster(source, halftone);
+      : escposRaster(source, { ...halftone, feed: false });
 
     // iOS/Bluefy can fire the same print twice.  A caller-supplied key
     // (template + values + hand settings) catches that reliably even when
@@ -1345,10 +1540,12 @@ export class PrinterService extends Emitter {
     this._lastPrintSig = sig;
     this._lastPrintAt = now;
 
-    // The page travels inside the vendor job protocol (density, wake burst,
-    // job open/close).  A bare raster without the job framing resets the
-    // BLE firmware — the "printer switches off when printing" failure.
-    return this.send(wrapJob(bytes, this.density));
+    // Known vendor firmware needs the job wrapper (density, wake burst, job
+    // open/close); a standard ESC/POS printer gets a bare page.  The feed
+    // is its own segment, after the raster has had time to drain.
+    return this.sendSegments(isTspl
+      ? [{ bytes }]
+      : this._frameSegments(bytes, { feedDots: PRINT_FEED_DOTS }));
   }
 
   /** Prints a canvas (template preview, drawing, photo) at head width. */
@@ -1367,7 +1564,9 @@ export class PrinterService extends Emitter {
     out.set(body, 0);
     let n = body.length;
     if (cut) { out[n++] = 0x1D; out[n++] = 0x56; out[n++] = 66; out[n++] = 3; }
-    return this.send(wrapJob(out.subarray(0, n), this.density));
+    // Text is tiny and already ends in newlines, so one contiguous job is
+    // fine here (and keeps the plain-text path trivial to test).
+    return this.send(this._framePage(out.subarray(0, n)));
   }
 
   /**
@@ -1385,7 +1584,11 @@ export class PrinterService extends Emitter {
   }
   requestStatus() { if (!this.isVendorPrinter) return false; return this.send(printerStatus()); }
   selfTest() { if (!this.isVendorPrinter) return false; return this.send(selfTest()); }
-  setDensity(d) { this.density = d; if (!this.isVendorPrinter) return false; return this.send(setDensity(d)); }
+  setDensity(d) {
+    this.density = Math.max(0, Math.min(2, Math.round(Number(d)) || 0));
+    if (!this.isVendorPrinter) return false;
+    return this.send(setDensity(this.density));
+  }
 
   async disconnect() {
     this._userDisconnect = true;
@@ -1429,6 +1632,7 @@ export class PrinterService extends Emitter {
       protocol: this.protocol,
       remembered: this.remembered,
       cutPaper: this.cutPaper,
+      jobFraming: this.jobFraming,
       autoShutMinutes: this.autoShutMinutes
     };
   }

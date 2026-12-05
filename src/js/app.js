@@ -129,6 +129,7 @@ function loadSettings() {
     inkColor: '#111111',
     printWidthDots: DEFAULT_PRINT_WIDTH,
     protocol: 'escpos',
+    jobFraming: 'auto',
     labelWidthMm: 58,
     density: 2,
     printShading: 'auto',
@@ -596,6 +597,28 @@ function buildSettings() {
     h('div', { class: 'val' }, s.protocol.toUpperCase())
   );
 
+  // Some 304 dpi printers use the vendor `10 FF F1` job wrapper, while a
+  // standard ESC/POS printer can read those bytes as a shutdown command.
+  // Auto uses the advertised printer family; this override is the escape
+  // hatch if a printer needs the other framing.
+  const framingNames = {
+    auto: 'Auto — by printer family',
+    standard: 'Standard — bare ESC/POS page',
+    vendor: 'Vendor — 10 FF job wrapper'
+  };
+  const framingRow = h('div', { class: 'set-row tappable', onclick: () => choose('Job framing', Object.values(framingNames), framingNames[s.jobFraming] || framingNames.auto, v => {
+    s.jobFraming = Object.keys(framingNames).find(k => framingNames[k] === v) || 'auto';
+    printer.jobFraming = s.jobFraming;
+    persistSettings();
+    buildSettings();
+  }) },
+    h('div', { class: 'grow' },
+      h('div', { class: 'name' }, 'Job framing'),
+      h('div', { class: 'hint', style: 'margin:2px 0 0' },
+        'Leave on Auto. Change only if the printer powers off or prints nothing.')),
+    h('div', { class: 'val' }, (framingNames[s.jobFraming] || framingNames.auto).split(' — ')[0])
+  );
+
   const shadingNames = {
     auto: 'Auto — crisp text, dithered photos',
     crisp: 'Crisp — sharp text & drawings',
@@ -617,9 +640,11 @@ function buildSettings() {
   const densityNames = { 1: 'Light', 2: 'Medium', 3: 'Dark' };
   const densityRow = h('div', { class: 'set-row tappable', onclick: () => choose('Print darkness', Object.values(densityNames), densityNames[s.density] || 'Medium', v => {
     s.density = Number(Object.keys(densityNames).find(k => densityNames[k] === v)) || 2;
-    printer.density = s.density;
+    // UI 1/2/3 (light/medium/dark) → firmware 0/1/2.  Sending 3 was
+    // out of range and could drive the head at maximum heat.
+    printer.density = Math.max(0, Math.min(2, s.density - 1));
     persistSettings();
-    if (printer.connected) printer.setDensity(s.density);
+    if (printer.connected) printer.setDensity(printer.density);
     buildSettings();
   }) },
     h('div', { class: 'grow' }, h('div', { class: 'name' }, 'Print darkness')),
@@ -721,7 +746,7 @@ function buildSettings() {
   );
 
   body.append(
-    group('Printer', [printerRow, widthRow, protocolRow, shadingRow, densityRow, cutRow, shutdownRow]),
+    group('Printer', [printerRow, widthRow, protocolRow, framingRow, shadingRow, densityRow, cutRow, shutdownRow]),
     group('Appearance', [fontRow, labelsRow]),
     group('Modes', modeRows),
     group('Black screen input', [swipeDelayRow, ...swipeModeRows]),
@@ -1516,7 +1541,8 @@ function boot() {
   state.activeTemplateId = enabledTemplates()[0]?.id || null;
   printer.printWidthDots = state.settings.printWidthDots;
   printer.protocol = state.settings.protocol;
-  printer.density = state.settings.density ?? 2;
+  printer.jobFraming = state.settings.jobFraming || 'auto';
+  printer.density = Math.max(0, Math.min(2, (state.settings.density ?? 2) - 1));
   printer.printShading = state.settings.printShading || 'auto';
   printer.cutPaper = state.settings.cutPaper === true;
   printer.autoShutMinutes = state.settings.autoShutMin;

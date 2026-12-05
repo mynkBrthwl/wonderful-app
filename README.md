@@ -141,20 +141,33 @@ For reverse engineering analysis and screenshot comparison:
     reports peripherals that advertise the requested service, so filtering by
     `ff00` hid every printer on a different service UUID. The native picker
     now lists every nearby device.
-  - Write pacing: 20-byte BLE chunks — the printer's BLE firmware only
-    buffers ~20 bytes between credit packets (the vendor SDK writes 20
-    too; 180-byte chunks corrupted the raster and printed nothing). The
-    `0x02` status packets gate the flow; up to 512 B over the serial
-    bridge
+  - Write pacing: the native iOS bridge reports the negotiated ATT MTU,
+    so ACKed writes use the full 182-byte payload (~17 writes for a page
+    instead of ~150). No-response links use the reference LuckPrinter
+    driver's 128-byte payload with a 6 ms gap. A failed large write
+    automatically steps down 182 → 91 → 45 → 20 and re-sends the same
+    offset, so nothing is lost. Up to 512 B over serial.
+  - **The job is sent in protocol segments, not one burst**: density
+    (200 ms), wake (300 ms), job enable (300 ms), raster, 1.5 s drain,
+    feed (300 ms), job close (1 s). The reference app pauses at exactly
+    these boundaries; concatenating the whole page into a single BLE
+    stream overruns the firmware's session state machine and looks like
+    the printer switching itself off. See
+    [`docs/LUCKPRINTER-PROTOCOL.md`](docs/LUCKPRINTER-PROTOCOL.md).
   - **Flow control is honoured**: the printer's 3-byte status packet
     starting `0x02` is answered with the `0xF0` credit byte before the next
     chunk, and printing pauses while credit is outstanding (max 300 ms, so
-    a lost credit can never stall a page). Printers that never send a
+    a lost credit can never stall a page). A 2-byte `0x02 <percent>` packet
+    is the battery reply, not a credit request. Printers that never send a
     status packet keep the pure timed pacing.
-  - **Job framing**: every page is wrapped like the vendor SDK does —
-    density + 12-NUL wake + `10 FF F1 03` before the raster, `10 FF F1 45`
-    after it. A bare raster outside an open job resets the BLE firmware,
-    which looks like the printer switching itself off when Print is pressed.
+  - **Density is the firmware's 0–2 range**: the Settings UI's
+    Light/Medium/Dark (1/2/3) is mapped down before it reaches the wire, so
+    "Dark" no longer sends the out-of-range value 3.
+  - **Job framing**: known vendor families get the `10 FF F1` wrapper
+    (density + wake + job open/close). Every other printer gets a bare
+    ESC/POS page, because those vendor bytes are read as a shutdown command
+    by some firmware. Settings → **Job framing** can force either mode if a
+    particular printer needs it.
   - Drops mid-print double the gap before the quiet automatic reconnect,
     so a slow iOS controller is not overflowed again
   - The `GS V` cut command is **opt-in** and off by default: pocket printers
@@ -178,11 +191,15 @@ and printed pages at 3×, then an exact area-average filter downsamples to the
 edge contrast. Shading is chosen per page (Settings → **Print shading**,
 default **Auto**): text, handwriting and the reveal drawings binarise through
 a contrast/gamma tone map plus a hard threshold — solid black strokes with no
-dot noise, which is what makes 304 dpi output look sharp — while photo prints
-keep serpentine Floyd–Steinberg dithering, because thresholding a photo plugs
-its mid-tones into black blobs. The **Weight** and **Smoothing** sliders in
-Settings → Handwriting expose the stroke thickness and Chaikin smoothing
-passes.
+dither speckle, which is what makes 304 dpi output look sharp — while photo
+prints keep serpentine Floyd–Steinberg dithering, because thresholding a photo
+plugs its mid-tones into black blobs. A deterministic ±4 % threshold wobble on
+the anti-aliased edge breaks the outline by a dot, so ink looks like it was
+laid on paper rather than stamped by a vector plotter. The handwriting engine
+also modulates width by recorded pressure and pen speed, adds a slight nib
+angle, start/end ink pooling and a low-frequency centre-line wander. The
+**Weight**, **Pen** and **Smoothing** sliders in Settings → Handwriting expose
+the stroke thickness, nib width and Chaikin smoothing passes.
 
 ### Handwritten predictions
 

@@ -72,6 +72,12 @@ const FakeBleClient = {
   async discoverServices(opts) {
     calls.push(['discoverServices', opts]);
   },
+  // CoreBluetooth reports maximumWriteValueLength + 3 (the ATT header),
+  // so an MTU of 185 means a 182-byte payload.
+  async getMtu(opts) {
+    calls.push(['getMtu', opts]);
+    return { value: 185 };
+  },
   async stopNotifications(opts) { calls.push(['stopNotifications', opts]); },
   async write(opts) {
     calls.push(['write', opts]);
@@ -183,6 +189,14 @@ check('notify characteristic found', !!notifyChar);
 check('writeWithoutResponse property exposed', writeChar.properties.writeWithoutResponse === true);
 check('write property exposed', writeChar.properties.write === true);
 check('notify property exposed', notifyChar.properties.notify === true);
+
+// The negotiated MTU drives the chunk size.  A 185-byte MTU must surface
+// as a 182-byte payload, otherwise the iOS path falls back to 20-byte writes.
+const mtuCall = calls.find((c) => c[0] === 'getMtu');
+check('negotiated MTU is queried after connect', !!mtuCall && mtuCall[1].deviceId === 'dev-1',
+  JSON.stringify(calls.map((c) => c[0])));
+check('characteristic exposes the negotiated payload', writeChar.maxValueLength === 182,
+  String(writeChar.maxValueLength));
 
 /* ── Writes ──────────────────────────────────────────────────── */
 

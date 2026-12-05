@@ -303,6 +303,10 @@ Then set `https://your-domain.example/wonderful-api` in Settings → API endpoin
   shutdown command, which is why the Seznik Nexa Pocket used to switch itself
   off the moment it was connected.  The auto power-off timer is never written
   on connect, and every vendor control is refused for an unknown printer.
+* **Job framing** follows the same rule: known vendor families get the
+  `10 FF F1` job wrapper, every other printer gets a bare ESC/POS page.
+  Settings → Printer → **Job framing** can force *Standard* or *Vendor* if a
+  particular printer needs the other mode.
 * **iPhone/iPad BLE printing:**
   * In the **native iOS app** (see `README-CAPACITOR.md`), BLE works directly.
     Safari and WKWebView expose no Web Bluetooth API, so
@@ -322,8 +326,22 @@ Then set `https://your-domain.example/wonderful-api` in Settings → API endpoin
     guide includes a copy-link button.
 * Battery query, vendor self-test, auto-shutdown sync and reconnect of the last
   BLE printer are implemented for the known vendor families. A drop during a
-  print triggers a quiet reconnect; the write size is halved and the gap
-  doubled first to keep iOS links stable.
+  print triggers a quiet reconnect; the write size steps back to the safe
+  20-byte payload and the gap is widened first to keep iOS links stable.
+* The native iOS bridge reads the negotiated ATT MTU and uses the full
+  182-byte ACKed payload, so a page is ~17 writes instead of ~150. No-response
+  links use the reference driver's 128-byte / 6 ms pacing. A write that the
+  link rejects steps down automatically (182 → 91 → 45 → 20) and retries the
+  same offset.
+* A vendor page is transmitted in protocol segments — density, wake, job
+  enable, raster, drain, feed, job close — with the same settle times as the
+  reference SDK. Sending the concatenated sequence as one burst could reset
+  the firmware's session state.
+* Print darkness is exposed as Light/Medium/Dark (1/2/3) but written as the
+  firmware's 0/1/2 range; value 3 (previously "Dark") was out of range and
+  could drive the head at maximum heat.
+* The protocol and the exact connection/print sequence are documented in
+  [`LUCKPRINTER-PROTOCOL.md`](LUCKPRINTER-PROTOCOL.md).
 * Duplicate print triggers are suppressed by a page key (template + values +
   hand settings), with a coarse image signature fallback for freehand/photo
   prints.  A deliberately different prediction still prints immediately.

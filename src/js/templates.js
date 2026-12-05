@@ -154,6 +154,8 @@ export function renderTemplate(tpl, values = [], opts = {}) {
     slant: (handCfg.slant ?? 8) * Math.PI / 180,
     pen: (handCfg.pen ?? 0.10) * (handCfg.weight ?? 1),
     smooth: handCfg.smooth ?? 2,
+    nib: handCfg.nib ?? 0.22,
+    nibAngle: handCfg.nibAngle ?? -0.55,
     ink: opts.inkColor || '#111111'
   };
   const handScale = Math.max(0.5, Math.min(1.6, handCfg.scale ?? 1));

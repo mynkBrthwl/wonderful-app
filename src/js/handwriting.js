@@ -327,17 +327,50 @@ function strokeInk(ctx, pts, style) {
   const rand = style.rand || (() => 0.5);
   const phase = (sm[0][0] * 0.071 + sm[0][1] * 0.053) % (Math.PI * 2);
 
-  // Width profile: tapered ends, full pressure mid-stroke.  The wobble is
-  // low-frequency rather than a new random width on every point, which is
-  // what made thick strokes look grainy and metallic.
+  // Distance between samples is a good proxy for pen speed: a slow hand
+  // leaves points close together and lays down more ink, a fast flick
+  // stretches them out and thins the line.  This is what stops rendered
+  // strokes from looking like a constant-width vector path.
+  const gaps = [];
+  for (let i = 0; i < n - 1; i++) {
+    gaps.push(Math.hypot(sm[i + 1][0] - sm[i][0], sm[i + 1][1] - sm[i][1]));
+  }
+  const sorted = [...gaps].sort((a, b) => a - b);
+  const medianGap = sorted.length ? Math.max(0.001, sorted[sorted.length >> 1]) : 1;
+
+  // Width profile: pressure, pen speed, a low-frequency wobble and a very
+  // slight nib asymmetry.  Tapering the very start/end keeps the stroke
+  // from ending in a stamped dot; a small start pool mimics the ink that
+  // gathers the instant the nib touches the paper.
+  const nib = Math.max(0, Math.min(1, style.nib ?? 0.22));
+  const nibAngle = style.nibAngle ?? -0.55;
   const widths = sm.map((q, i) => {
     const t = n > 1 ? i / (n - 1) : 0.5;
     const taper = Math.min(1, Math.min(t, 1 - t) / 0.16);
     const press = q[2] ?? 0.5;
+    const gap = gaps[Math.min(i, gaps.length - 1)] || medianGap;
+    const speed = Math.max(0.45, Math.min(2.4, gap / medianGap));
+    const speedInk = 1.08 - 0.11 * (speed - 1);
     const wobble = 0.97 + 0.05 * Math.sin(i * 0.19 + phase) +
       (rand() - 0.5) * 0.035;
-    return pen * (0.55 + 0.9 * press) * (0.55 + 0.45 * taper) * wobble;
+    let angle = phase;
+    if (n > 1) {
+      const j = Math.min(i, Math.max(0, n - 2));
+      angle = Math.atan2(sm[j + 1][1] - sm[j][1], sm[j + 1][0] - sm[j][0]);
+    }
+    const nibWidth = (1 - nib * 0.18) + nib * 0.36 * Math.abs(Math.sin(angle - nibAngle));
+    const pool = 1 + 0.16 * Math.exp(-t / 0.045) + 0.08 * Math.exp(-(1 - t) / 0.035);
+    return pen * (0.55 + 0.9 * press) * (0.55 + 0.45 * taper) *
+      wobble * speedInk * nibWidth * pool;
   });
+
+  // A tiny, low-frequency centre-line wander.  Rendering perfectly straight
+  // vector segments is the main reason synthetic handwriting reads as
+  // "computer font"; real ink always has a little fibre drag.
+  const wander = sm.map((q, i) =>
+    (rand() - 0.5) * Math.max(0.25, pen * 0.12) +
+    0.45 * Math.max(0.25, pen * 0.12) * Math.sin(i * 0.43 + phase * 3.1)
+  );
 
   ctx.save();
   ctx.strokeStyle = style.ink;
@@ -355,10 +388,18 @@ function strokeInk(ctx, pts, style) {
   }
 
   for (let i = 0; i < n - 1; i++) {
+    const dx = sm[i + 1][0] - sm[i][0];
+    const dy = sm[i + 1][1] - sm[i][1];
+    const len = Math.hypot(dx, dy) || 1;
+    const nx = -dy / len;
+    const ny = dx / len;
+    // Offset each endpoint perpendicular to the segment.  The offset is
+    // continuous from point to point, so the line wanders rather than
+    // becoming jittery.
     ctx.lineWidth = Math.max(0.45, (widths[i] + widths[i + 1]) * 0.5);
     ctx.beginPath();
-    ctx.moveTo(sm[i][0], sm[i][1]);
-    ctx.lineTo(sm[i + 1][0], sm[i + 1][1]);
+    ctx.moveTo(sm[i][0] + nx * wander[i], sm[i][1] + ny * wander[i]);
+    ctx.lineTo(sm[i + 1][0] + nx * wander[i + 1], sm[i + 1][1] + ny * wander[i + 1]);
     ctx.stroke();
   }
   ctx.restore();
@@ -537,7 +578,9 @@ export function drawHandText(ctx, text, x, baselineY, opts = {}) {
         });
         strokeInk(ctx, screen, {
           ink, pen, alpha, rand,
-          smooth: opts.smooth ?? 2
+          smooth: opts.smooth ?? 2,
+          nib: opts.nib,
+          nibAngle: opts.nibAngle
         });
       }
 

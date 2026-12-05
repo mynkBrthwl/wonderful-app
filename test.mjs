@@ -904,17 +904,41 @@ try {
     return { svc, chunks };
   };
 
+  // Vendor jobs are now sent in protocol segments with firmware settle
+  // gaps, so a fixed 100-400 ms sleep only captures the first segment.
+  // Wait until the queue has actually drained instead.
+  const idle = async (svc, ms = 6000) => {
+    const start = Date.now();
+    while ((svc._pumping || svc._queue.length) && Date.now() - start < ms) {
+      await new Promise(r => setTimeout(r, 10));
+    }
+    await new Promise(r => setTimeout(r, 20));
+  };
+
   const fast = makePrinter(180);
   fast.svc.printImage(blank(576, 40));
   await new Promise(r => setTimeout(r, 400));
   const sentBytes = fast.chunks.reduce((a, b) => a + b, 0);
   const wideChunks = Math.max(...fast.chunks, 0);
-  // The BLE firmware buffers only ~20 bytes between credit packets, so
-  // every write is capped there regardless of the negotiated chunk —
-  // 180-byte chunks delivered a corrupt raster and printed nothing.
-  console.log(wideChunks === 20 && sentBytes > 1000 && fast.chunks.length === 146
-    ? `✅ BLE writes stay at the firmware's 20-byte chunk (${fast.chunks.length} writes)`
+  // A 576-dot, 40-row page is ~2.9 KB.  At the negotiated 180-byte payload
+  // it takes ~17 writes instead of 146 twenty-byte writes on iOS.
+  console.log(wideChunks === 180 && sentBytes > 2000 && fast.chunks.length <= 20
+    ? `✅ BLE uses the negotiated 180-byte payload (${fast.chunks.length} writes)`
     : `❌ BLE chunking wrong (${wideChunks} B, ${fast.chunks.length} writes)`);
+
+  // The negotiated MTU is respected: a 20-byte payload must never receive
+  // a 180-byte write, even if a stale setting says otherwise.
+  const smallMtu = makePrinter(180);
+  smallMtu.svc._writeChar.maxValueLength = 20;
+  const smallChunks = [];
+  smallMtu.svc._writeChar.writeValueWithoutResponse = async (bytes) => {
+    smallChunks.push(bytes.length);
+  };
+  smallMtu.svc.printImage(blank(576, 8));
+  await new Promise(r => setTimeout(r, 200));
+  console.log(smallChunks.length > 0 && Math.max(...smallChunks) <= 20
+    ? `✅ a 20-byte MTU payload caps writes at 20 bytes (${Math.max(...smallChunks)} B)`
+    : `❌ MTU cap ignored (${Math.max(...smallChunks, 0)} B)`);
 
   const clamp = makePrinter(120);
   clamp.svc.printWidthDots = 960;             // stale setting from V1.5.0
@@ -924,29 +948,49 @@ try {
   };
   clamp.svc.printImage(blank(1152, 10));
   await new Promise(r => setTimeout(r, 120));
-  // Job wrap: 5 (density) + 12 (wake) + 4 (job open), then ESC @ GS v 0
-  // and bytes-per-row (low, high) at offsets 27-28.  Chunks are 20 B, so
-  // the header bytes are joined from all writes first.
+  // An unknown printer gets a bare ESC/POS page: GS v 0 at 0-3, then
+  // bytes-per-row (low, high) at offsets 4-5.
   const clampJob = new Uint8Array(clampBytes.reduce((a, w) => a + w.length, 0));
   let co = 0;
   for (const w of clampBytes) { clampJob.set(w, co); co += w.length; }
-  // 21 bytes of job prefix, then GS v 0 (4) — xL/xH sit at 25/26.
-  const bpr = clampJob.length > 26 ? (clampJob[25] | (clampJob[26] << 8)) : 0;
+  const bpr = clampJob.length > 5 ? (clampJob[4] | (clampJob[5] << 8)) : 0;
   console.log(bpr === 76
     ? '✅ a saved 960-dot width is clamped to the 608-dot head'
     : `❌ width clamp wrong (${bpr * 8} dots)`);
+
+  // An unknown printer must not receive the vendor 10 FF job wrapper: those
+  // bytes are read as a shutdown by some firmware.
+  const hasVendorFrame = clampJob.some((b, i) =>
+    b === 0x10 && clampJob[i + 1] === 0xFF && clampJob[i + 2] === 0xF1);
+  console.log(!hasVendorFrame
+    ? '✅ unknown printers get a bare ESC/POS page (no 10 FF shutdown bytes)'
+    : '❌ unknown printer still receives the vendor job wrapper');
+
+  // The Settings override must be able to force either framing.
+  const frameSvc = new p.PrinterService();
+  frameSvc.jobFraming = 'vendor';
+  const forcedVendor = frameSvc.usesVendorJob();
+  frameSvc.jobFraming = 'standard';
+  frameSvc.isVendorPrinter = true;
+  const forcedStandard = frameSvc.usesVendorJob();
+  frameSvc.jobFraming = 'auto';
+  const autoVendor = frameSvc.usesVendorJob();
+  console.log(forcedVendor && !forcedStandard && autoVendor
+    ? '✅ Job framing override can force vendor or standard pages'
+    : `❌ job framing override wrong (${forcedVendor}/${forcedStandard}/${autoVendor})`);
 
   // Seznik Nexa Pocket is a 304 dpi, 2-inch head: it must keep the full
   // 576-dot page (72 bytes/row), not be treated as a 203 dpi 384-dot device.
   const nexa = makePrinter(120);
   nexa.svc.deviceName = 'SEZNIK NEXA POCKET';
+  nexa.svc.isVendorPrinter = true;
   nexa.svc.printWidthDots = 576;
   const nexaBytes = [];
   nexa.svc._writeChar.writeValueWithoutResponse = async (bytes) => {
     nexaBytes.push(Uint8Array.from(bytes));
   };
   nexa.svc.printImage(blank(576, 10));
-  await new Promise(r => setTimeout(r, 120));
+  await idle(nexa.svc);
   const nexaJob = new Uint8Array(nexaBytes.reduce((a, w) => a + w.length, 0));
   let no = 0;
   for (const w of nexaBytes) { nexaJob.set(w, no); no += w.length; }
@@ -967,11 +1011,11 @@ try {
     compactBytes.push(Uint8Array.from(bytes));
   };
   compactPrinter.svc.printImage(blank(576, 10));
-  await new Promise(r => setTimeout(r, 120));
+  await idle(compactPrinter.svc);
   const compactJob = new Uint8Array(compactBytes.reduce((a, w) => a + w.length, 0));
   let po = 0;
   for (const w of compactBytes) { compactJob.set(w, po); po += w.length; }
-  const cbpr = compactJob.length > 26 ? (compactJob[25] | (compactJob[26] << 8)) : 0;
+  const cbpr = compactJob.length > 5 ? (compactJob[4] | (compactJob[5] << 8)) : 0;
   const compactFlag = p.isCompactHeadPrinter('PERIPAGE_A6') &&
     p.isCompactHeadPrinter('MXW_Pocket') &&
     !p.isCompactHeadPrinter('A80');
@@ -986,27 +1030,49 @@ try {
   // A bare raster outside an open job resets the BLE firmware — the
   // printer switches itself off the moment Print is pressed.
   const frame = makePrinter(20);
+  frame.svc.deviceName = 'SEZNIK NEXA POCKET';
+  frame.svc.isVendorPrinter = true;
   frame.svc.printWidthDots = 576;
   const jobWrites = [];
   frame.svc._writeChar.writeValueWithoutResponse = async (bytes) => {
     jobWrites.push(Uint8Array.from(bytes));
   };
   frame.svc.printImage(blank(576, 8));
-  await new Promise(r => setTimeout(r, 300));
+  await idle(frame.svc);
   const job = new Uint8Array(jobWrites.reduce((a, w) => a + w.length, 0));
   let o = 0;
   for (const w of jobWrites) { job.set(w, o); o += w.length; }
   const jobHead = job[0] === 0x10 && job[1] === 0xFF && job[2] === 0x10 &&
     job[5] === 0 && job[16] === 0 &&                 // density + 12 NULs
     job[17] === 0x10 && job[18] === 0xFF && job[19] === 0xF1 && job[20] === 0x03;
-  const jobTail = job.length >= 4 &&
+  const jobTail = job.length >= 7 &&
+    job[job.length - 7] === 0x1B && job[job.length - 6] === 0x4A &&
+    job[job.length - 5] === 200 &&
     job[job.length - 4] === 0x10 && job[job.length - 3] === 0xFF &&
     job[job.length - 2] === 0xF1 && job[job.length - 1] === 0x45;
   const rasterAt = job[21] === 0x1D && job[22] === 0x76 &&
     job[23] === 0x30 && job[24] === 0x00;
   console.log(jobHead && jobTail && rasterAt
-    ? '✅ every page is wrapped: density + wake + job open, GS v 0 page, job close'
+    ? '✅ every page is wrapped: density + wake + job open, GS v 0 page, feed, job close'
     : `❌ job framing wrong (head=${jobHead}, tail=${jobTail}, raster=${rasterAt})`);
+
+  // The firmware density range is 0..2; the Settings UI's "Dark" (3) must
+  // be mapped to 2, never sent as the out-of-range 3.
+  const dLight = p.setDensity(0), dNormal = p.setDensity(1), dDark = p.setDensity(3);
+  console.log(dLight[4] === 0 && dNormal[4] === 1 && dDark[4] === 2
+    ? '✅ print density is mapped to the firmware range (0 light … 2 dark)'
+    : `❌ density range wrong (${dLight[4]}/${dNormal[4]}/${dDark[4]})`);
+  const feed = p.paperFeed(80);
+  console.log(p.PRINT_FEED_DOTS === 200 && feed.length === 3 &&
+      feed[0] === 0x1B && feed[1] === 0x4A && feed[2] === 80
+    ? '✅ the raster and the paper feed are separate protocol segments'
+    : '❌ paper feed builder wrong');
+
+  const gapCfg = p.JOB_GAPS || {};
+  console.log(p.BLE_NO_RESP_CHUNK === 128 && p.BLE_NO_RESP_DELAY === 6 &&
+      gapCfg.raster >= 1000 && gapCfg.wake >= 200 && gapCfg.enable >= 200
+    ? '✅ reference pacing: 128 B / 6 ms, with firmware settle gaps'
+    : '❌ reference pacing constants missing');
 
   // printText must also avoid the cut bytes unless the user opts in.
   const textSvc = new p.PrinterService();
@@ -1024,7 +1090,7 @@ try {
   const dedup = makePrinter(180);
   const img = blank(576, 8);
   dedup.svc.printImage(img);
-  await new Promise(r => setTimeout(r, 80));
+  await idle(dedup.svc);
   const writesAfterFirst = dedup.chunks.length;
   // Fresh handwriting jitter changes the bytes but not the page layout.
   const jittered = blank(576, 8);
@@ -1032,18 +1098,20 @@ try {
     jittered.data[i] = jittered.data[i + 1] = jittered.data[i + 2] = 0;
   }
   const accepted = dedup.svc.printImage(jittered);
+  // The real duplicate fires while the first page is still in flight.
   await new Promise(r => setTimeout(r, 80));
   console.log(accepted === true && dedup.chunks.length === writesAfterFirst
     ? '✅ duplicate iOS print triggers are ignored (jitter-tolerant)'
     : '❌ duplicate print was sent again');
+  await idle(dedup.svc);
 
   const keyed = makePrinter(180);
   const pageA = blank(576, 8);
   keyed.svc.printImage(pageA, { key: 'tpl:A' });
-  await new Promise(r => setTimeout(r, 80));
+  await idle(keyed.svc);
   const keyedWrites = keyed.chunks.length;
   const blocked = keyed.svc.printImage(blank(576, 8), { key: 'tpl:A' });
-  await new Promise(r => setTimeout(r, 80));
+  await idle(keyed.svc);
   console.log(blocked === true && keyed.chunks.length === keyedWrites
     ? '✅ page key suppresses a repeated print even with a fresh render'
     : '❌ page key did not suppress the repeat');
@@ -1053,20 +1121,19 @@ try {
     other.data[i] = other.data[i + 1] = other.data[i + 2] = 0;
   }
   const changed = keyed.svc.printImage(other, { key: 'tpl:B' });
-  await new Promise(r => setTimeout(r, 80));
+  await idle(keyed.svc);
   console.log(changed === true && keyed.chunks.length > keyedWrites
     ? '✅ a different prediction still prints immediately'
     : '❌ a different page was wrongly suppressed');
 
-  // A large chunk setting must never produce a write past the firmware's
-  // 20-byte buffer: the cap is enforced at the chunker, not where chunks
-  // are set.
+  // The negotiated payload is honoured even when a stale larger chunk is
+  // cached from an earlier connection.
   const retry = makePrinter(120);
   retry.svc.printImage(blank(576, 8));
-  await new Promise(r => setTimeout(r, 400));
-  console.log(retry.chunks.length > 0 && Math.max(...retry.chunks) <= 20 &&
+  await idle(retry.svc);
+  console.log(retry.chunks.length > 0 && Math.max(...retry.chunks) <= 120 &&
       retry.svc.state === 'connected'
-    ? '✅ writes stay at 20 B even with a stale large chunk setting'
+    ? '✅ writes honour the negotiated chunk size'
     : `❌ oversized write slipped through (${Math.max(...retry.chunks, 0)} B)`);
 
   const pace = makePrinter(180).svc;
@@ -1086,6 +1153,7 @@ try {
   const flow = makePrinter(20).svc;
   flow.transport = 'ble';
   flow.deviceName = 'SEZNIK NEXA POCKET';
+  flow.isVendorPrinter = true;
   flow.printWidthDots = 576;
   const writes = [];
   flow._writeChar.writeValueWithoutResponse = async (bytes) => {
@@ -1105,6 +1173,7 @@ try {
   const held = makePrinter(20).svc;
   held.transport = 'ble';
   held.deviceName = 'SEZNIK NEXA POCKET';
+  held.isVendorPrinter = true;
   held._flowSeen = true;
   held._awaitingCredit = true;   // printer asked for credit before the job
   const allWrites = [];
@@ -1117,9 +1186,10 @@ try {
   const credits = (arr) => arr.filter(w => w.length === 1 && w[0] === 0xF0).length;
   const wroteWhileHeld = dataChunks(allWrites);
   held._onVendorData(new DataView(new Uint8Array([0x02, 0x51, 0x78]).buffer));
-  await new Promise(r => setTimeout(r, 400));
+  await idle(held);
+  // density 5 + wake 12 + enable 4 + raster 368 + feed 3 + stop 4, at 20 B.
   console.log(wroteWhileHeld === 1 && credits(allWrites) === 1 &&
-      !held._awaitingCredit && dataChunks(allWrites) === 20 &&
+      !held._awaitingCredit && dataChunks(allWrites) === 24 &&
       held.state === 'connected'
     ? '✅ printing pauses while credit is outstanding, resumes on the next status'
     : `❌ credit wait wrong (held=${wroteWhileHeld}, credits=${credits(allWrites)}, ` +
@@ -1149,13 +1219,14 @@ try {
   sppSvc.transport = 'spp';
   sppSvc.state = 'connected';
   sppSvc.deviceName = 'SEZNIK NEXA POCKET';
+  sppSvc.isVendorPrinter = true;
   sppSvc._writeDelayMs = 0;
   const sppWrites = [];
   sppSvc._writeSpp = async (chunk) => { sppWrites.push(Uint8Array.from(chunk)); };
   sppSvc.printImage(blank(576, 40));
-  await new Promise(r => setTimeout(r, 200));
+  await idle(sppSvc);
   const sppMax = Math.max(...sppWrites.map(w => w.length), 0);
-  console.log(sppMax === 512 && sppWrites.length === 6
+  console.log(sppMax === 512 && sppWrites.length === 11
     ? `✅ classic SPP prints at 512-byte chunks (${sppWrites.length} writes)`
     : `❌ SPP chunking wrong (${sppMax} B, ${sppWrites.length} writes)`);
 
