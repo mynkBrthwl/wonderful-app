@@ -1042,9 +1042,11 @@ try {
   const job = new Uint8Array(jobWrites.reduce((a, w) => a + w.length, 0));
   let o = 0;
   for (const w of jobWrites) { job.set(w, o); o += w.length; }
-  const jobHead = job[0] === 0x10 && job[1] === 0xFF && job[2] === 0x10 &&
-    job[5] === 0 && job[16] === 0 &&                 // density + 12 NULs
-    job[17] === 0x10 && job[18] === 0xFF && job[19] === 0xF1 && job[20] === 0x03;
+  const jobHead = job[0] === 0x10 && job[1] === 0xFF &&
+    job[2] === 0xF1 && job[3] === 0x03 &&                 // job open first
+    job[4] === 0 && job[15] === 0 &&                      // 12 NUL wake
+    job[16] === 0x10 && job[17] === 0xFF && job[18] === 0x10 &&
+    job[19] === 0x00 && job[20] >= 0 && job[20] <= 2;     // density last
   const jobTail = job.length >= 7 &&
     job[job.length - 7] === 0x1B && job[job.length - 6] === 0x4A &&
     job[job.length - 5] === 200 &&
@@ -1053,7 +1055,7 @@ try {
   const rasterAt = job[21] === 0x1D && job[22] === 0x76 &&
     job[23] === 0x30 && job[24] === 0x00;
   console.log(jobHead && jobTail && rasterAt
-    ? '✅ every page is wrapped: density + wake + job open, GS v 0 page, feed, job close'
+    ? '✅ every page is wrapped: job open + wake + density, GS v 0 page, feed, job close'
     : `❌ job framing wrong (head=${jobHead}, tail=${jobTail}, raster=${rasterAt})`);
 
   // The firmware density range is 0..2; the Settings UI's "Dark" (3) must
@@ -1070,8 +1072,9 @@ try {
 
   const gapCfg = p.JOB_GAPS || {};
   console.log(p.BLE_NO_RESP_CHUNK === 128 && p.BLE_NO_RESP_DELAY === 6 &&
-      gapCfg.raster >= 1000 && gapCfg.wake >= 200 && gapCfg.enable >= 200
-    ? '✅ reference pacing: 128 B / 6 ms, with firmware settle gaps'
+      p.BLE_ACK_DELAY >= 8 && gapCfg.raster >= 1500 &&
+      gapCfg.wake >= 200 && gapCfg.enable >= 200 && gapCfg.density >= 150
+    ? '✅ reference pacing: 128 B / 6 ms, ACKed 10 ms, 2 s raster drain'
     : '❌ reference pacing constants missing');
 
   // printText must also avoid the cut bytes unless the user opts in.
@@ -1144,56 +1147,52 @@ try {
     ? '✅ dropped link backs off to safer pacing (20 B / 4 ms)'
     : `❌ pacing backoff wrong (${pace._bleChunkSize} B / ${pace._writeDelayMs} ms)`);
 
-  // ── Vendor BLE flow control ──────────────────────────────
+  // ── Replies are observed, never answered ─────────────────
   //
-  // The printer asks for credit with a 3-byte status packet starting 0x02
-  // and must receive 0xF0 before the next chunk.  A host that ignores the
-  // status packets overruns the RX buffer — the printer resets, which
-  // looks like it switching itself off mid-print.
+  // The verified protocol has no 0xF0 credit handshake.  A 0x02 reply is
+  // the battery level; injecting a credit byte into the raster shifts the
+  // bitmap and can abort the page.
   const flow = makePrinter(20).svc;
   flow.transport = 'ble';
   flow.deviceName = 'SEZNIK NEXA POCKET';
   flow.isVendorPrinter = true;
-  flow.printWidthDots = 576;
-  const writes = [];
+  const strayWrites = [];
   flow._writeChar.writeValueWithoutResponse = async (bytes) => {
-    writes.push(Uint8Array.from(bytes));
+    strayWrites.push(Uint8Array.from(bytes));
   };
-  flow.printImage(blank(576, 8));
-  // Status packet arrives mid-page: 3 bytes, starting 0x02.
   flow._onVendorData(new DataView(new Uint8Array([0x02, 0x51, 0x78]).buffer));
-  await new Promise(r => setTimeout(r, 200));
-  const credit = writes.find(w => w.length === 1 && w[0] === 0xF0);
-  console.log(credit && flow._flowSeen && !flow._awaitingCredit
-    ? '✅ a 0x02 status packet is answered with the 0xF0 credit'
-    : `❌ credit handshake broken (credit=${!!credit}, seen=${flow._flowSeen})`);
+  await new Promise(r => setTimeout(r, 60));
+  const injectedCredit = strayWrites.find(w => w.length === 1 && w[0] === 0xF0);
+  console.log(!injectedCredit && flow.batteryPercent === 0x51
+    ? '✅ a 0x02 reply is read as battery, not answered with a stray 0xF0'
+    : `❌ reply handling injected bytes (credit=${!!injectedCredit}, ` +
+      `battery=${flow.batteryPercent})`);
 
-  // The pump must hold the page after the first chunk while credit is
-  // outstanding, and resume once a 0x02 status packet grants it.
-  const held = makePrinter(20).svc;
-  held.transport = 'ble';
-  held.deviceName = 'SEZNIK NEXA POCKET';
-  held.isVendorPrinter = true;
-  held._flowSeen = true;
-  held._awaitingCredit = true;   // printer asked for credit before the job
-  const allWrites = [];
-  held._writeChar.writeValueWithoutResponse = async (bytes) => {
-    allWrites.push(Uint8Array.from(bytes));
+  // A dense page can brown out the head if the host pushes it faster than
+  // the reference driver: the printer has drained at most an ATT ack's worth
+  // of buffer, not the raster.  The ACKed gap must therefore be at least
+  // the reference's effective throughput, and the raster must drain before
+  // feed/close.
+  const ackRate = 182 / (p.BLE_ACK_DELAY / 1000);
+  const noRespRate = p.BLE_NO_RESP_CHUNK / (p.BLE_NO_RESP_DELAY / 1000);
+  console.log(ackRate <= noRespRate * 1.1
+    ? `✅ ACKed pacing (${(ackRate / 1024).toFixed(1)} KB/s) is no faster than the reference (${(noRespRate / 1024).toFixed(1)} KB/s)`
+    : `❌ ACKed pacing is too fast (${(ackRate / 1024).toFixed(1)} KB/s)`);
+
+  // The two-segment reply model: 3-byte status and 2-byte battery are
+  // different replies, and neither is a credit request.
+  const replySvc = new p.PrinterService();
+  replySvc.transport = 'ble';
+  replySvc.isVendorPrinter = true;
+  const replyWrites = [];
+  replySvc._writeChar = {
+    properties: { writeWithoutResponse: true },
+    writeValueWithoutResponse: async (b) => { replyWrites.push(Uint8Array.from(b)); }
   };
-  held.printImage(blank(576, 5));   // 399-byte job → 20 chunks of 20 B
-  await new Promise(r => setTimeout(r, 80));
-  const dataChunks = (arr) => arr.filter(w => w.length > 1).length;
-  const credits = (arr) => arr.filter(w => w.length === 1 && w[0] === 0xF0).length;
-  const wroteWhileHeld = dataChunks(allWrites);
-  held._onVendorData(new DataView(new Uint8Array([0x02, 0x51, 0x78]).buffer));
-  await idle(held);
-  // density 5 + wake 12 + enable 4 + raster 368 + feed 3 + stop 4, at 20 B.
-  console.log(wroteWhileHeld === 1 && credits(allWrites) === 1 &&
-      !held._awaitingCredit && dataChunks(allWrites) === 24 &&
-      held.state === 'connected'
-    ? '✅ printing pauses while credit is outstanding, resumes on the next status'
-    : `❌ credit wait wrong (held=${wroteWhileHeld}, credits=${credits(allWrites)}, ` +
-      `total=${dataChunks(allWrites)}, state=${held.state})`);
+  replySvc._onVendorData(new DataView(new Uint8Array([0x02, 0x37, 0x00]).buffer));
+  console.log(replySvc.batteryPercent === 0x37 && replyWrites.length === 0
+    ? '✅ a reply is observed, never answered with stray bytes'
+    : `❌ reply handler wrote to the link (battery=${replySvc.batteryPercent}, writes=${replyWrites.length})`);
 
   const modesSrc = await (await import('node:fs/promises'))
     .readFile('./src/js/modes.js', 'utf8');
@@ -1234,7 +1233,8 @@ try {
   let so = 0;
   for (const w of sppWrites) { sppJob.set(w, so); so += w.length; }
   const sppFramed = sppJob[0] === 0x10 && sppJob[1] === 0xFF &&
-    sppJob[17] === 0x10 && sppJob[18] === 0xFF && sppJob[19] === 0xF1 &&
+    sppJob[2] === 0xF1 && sppJob[3] === 0x03 &&
+    sppJob[16] === 0x10 && sppJob[17] === 0xFF && sppJob[18] === 0x10 &&
     sppJob[sppJob.length - 1] === 0x45;
   console.log(sppFramed
     ? '✅ the SPP fast path uses the same vendor job framing as BLE'

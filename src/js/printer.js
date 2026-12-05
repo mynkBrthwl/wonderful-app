@@ -127,7 +127,7 @@ export const PRINT_FEED_DOTS = 200;
  */
 export const BLE_MAX_CHUNK = 182;
 
-/** Conservative payload for the vendor credit-paced BLE firmware. */
+/** Conservative payload for the vendor BLE firmware after a bad link. */
 export const BLE_SAFE_CHUNK = 20;
 
 /**
@@ -140,6 +140,16 @@ export const BLE_NO_RESP_CHUNK = 128;
 export const BLE_NO_RESP_DELAY = 6;
 
 /**
+ * Gap for ACKed writes on iOS.  182 B every 10 ms is ~18 KB/s, close to the
+ * reference driver's 128 B / 6 ms (~21 KB/s).  The ATT ack only proves the
+ * packet reached the printer's BLE stack, not that its raster buffer has
+ * drained; 2 ms (~90 KB/s) overran the firmware after a few lines and the
+ * printer cut power.  Matching the reference throughput is what keeps a
+ * full 576-dot page accepted.
+ */
+export const BLE_ACK_DELAY = 10;
+
+/**
  * Firmware settle times between the protocol's command groups, in ms.
  * The reference implementation pauses after enable, after the wake burst,
  * after the raster and before closing the job.  Concatenating the whole
@@ -148,10 +158,15 @@ export const BLE_NO_RESP_DELAY = 6;
  * failure.  These gaps cost ~1 s per page and make the job reliable.
  */
 export const JOB_GAPS = {
-  density: 200,
-  wake: 300,
   enable: 300,
-  raster: 1500,
+  wake: 300,
+  density: 200,
+  // The reference app waits 2 s after the whole raster before it feeds and
+  // closes the job.  A 576-dot page is 65 KB; the printer is still printing
+  // out of its buffer when the last BLE byte is acknowledged, so feeding
+  // earlier pushes paper through the mechanism mid-image and can trip the
+  // firmware's protection.
+  raster: 2000,
   feed: 300,
   stop: 1000
 };
@@ -534,17 +549,17 @@ function codeTSPL(src) {
 }
 
 /**
- * Wraps a rendered page in the vendor job protocol: density + 12-NUL wake +
- * `10 FF F1 03` before it, `10 FF F1 45` after it.  The wrap travels as one
- * job so the chunker and the credit handshake pace the whole sequence.
+ * Wraps a rendered page in the vendor job protocol: `10 FF F1 03`, 12-NUL
+ * wake, density before it, `10 FF F1 45` after it.  The wrap travels as one
+ * job so the chunker paces the whole sequence.
  * @param {Uint8Array} page  escposRaster()/tsplBitmap() output
  * @param {number} [density] print density for the `10 FF 10` pre-command
  */
 export function wrapJob(page, density = 2) {
-  const head = new Uint8Array(5 + 12 + 4);
-  head.set(setDensity(density), 0);      // 0..4   10 FF 10 00 n
-  head.set(printerWakeup(), 5);          // 5..16  wake burst
-  head.set(startPrintJob(), 17);         // 17..20 job open
+  const head = new Uint8Array(4 + 12 + 5);
+  head.set(startPrintJob(), 0);          // 0..3  10 FF F1 03 job open
+  head.set(printerWakeup(), 4);          // 4..15 wake burst
+  head.set(setDensity(density), 16);     // 16..20 10 FF 10 00 n
   const out = new Uint8Array(head.length + page.length + 4);
   out.set(head, 0);
   out.set(page, head.length);
@@ -692,14 +707,6 @@ export class PrinterService extends Emitter {
     this._preferNoResponse = true;
     this._paceAdapted = false;
 
-    // Vendor BLE flow control (from the reference printer SDK): the printer
-    // sends a 3-byte status packet starting 0x02 on the notify characteristic
-    // and waits for a 0xF0 credit byte before taking the next chunk.
-    // _flowSeen flips on the first status packet, so printers that do not
-    // use the handshake keep the pure timed pacing.
-    this._flowSeen = false;
-    this._awaitingCredit = false;
-
     // Guards against a repeated trigger (iOS/Bluefy quirk) re-sending the
     // same page over and over.
     this._lastPrintSig = null;
@@ -838,8 +845,6 @@ export class PrinterService extends Emitter {
       this._job = null;
       this._jobOffset = 0;
       this.batteryPercent = -1;
-      this._flowSeen = false;
-      this._awaitingCredit = false;
       // A drop mid-transfer means the link could not keep up: slow down.
       if (this._pumping) this._degradePacing();
       this._setState('disconnected', 'Printer disconnected');
@@ -860,8 +865,7 @@ export class PrinterService extends Emitter {
     this._queue.length = 0;
     this._job = null;
     this._jobOffset = 0;
-    this._flowSeen = false;
-    this._awaitingCredit = false;
+    this._jobGap = 0;
   }
 
   /**
@@ -1016,10 +1020,10 @@ export class PrinterService extends Emitter {
 
       // Pick the write style and chunk size.
       //
-      // The vendor BLE stack gates no-response writes on the printer's
-      // 0x02 status packet, answered with a 0xF0 credit.  The ACKed
-      // (with-response) path is paced by the link layer itself and can use
-      // the full negotiated MTU; this is both fast and lossless on iOS.
+      // There is no credit handshake: the reference protocol only replies to
+      // status/battery queries.  The ACKed (with-response) path is used on
+      // native iOS so a dropped packet is never silent; the no-response
+      // path follows the reference driver's own pacing.
       const noResp = !!(writeChar.properties?.writeWithoutResponse &&
         writeChar.writeValueWithoutResponse);
       const withResp = !!(writeChar.properties?.write && writeChar.writeValueWithResponse);
@@ -1050,10 +1054,10 @@ export class PrinterService extends Emitter {
         }
       } else {
         // With-response: the link layer ACKs every packet, so the full
-        // negotiated MTU is safe.  A small gap still gives the printer's
-        // application buffer time to drain between ATT acks.
+        // negotiated MTU is safe.  The gap is still required: it caps the
+        // feed rate to the printer's raster buffer, not to the BLE stack.
         this._bleChunkSize = maxCharLength;
-        this._writeDelayMs = 2;
+        this._writeDelayMs = BLE_ACK_DELAY;
       }
 
       this._reconnectAttempts = 0;
@@ -1097,9 +1101,9 @@ export class PrinterService extends Emitter {
 
   /**
    * Connects a bonded classic-Bluetooth printer over RFCOMM.  BLE still
-   * needs per-chunk pacing and the credit handshake; classic SPP takes
-   * 512-byte chunks with no GATT round-trips — the fast path the Android
-   * reference apps use.  iOS cannot open RFCOMM sockets.
+   * needs per-chunk pacing; classic SPP takes 512-byte chunks with no GATT
+   * round-trips — the fast path the Android reference apps use.  iOS cannot
+   * open RFCOMM sockets.
    * @param {{name?: string, address: string}} device a bonded device
    */
   async connectSppDevice(device) {
@@ -1119,8 +1123,6 @@ export class PrinterService extends Emitter {
       this._bleChunkSize = 512;
       this._writeDelayMs = 8;
       this._preferNoResponse = true;
-      this._flowSeen = false;
-      this._awaitingCredit = false;
       this._reconnectAttempts = 0;
       this._remember(device.address, 'spp');
       this._setState('connected', `Connected to ${this.deviceName}`);
@@ -1211,19 +1213,16 @@ export class PrinterService extends Emitter {
   /**
    * Handles a reply from the printer.
    *
-   * First come the transport bytes: the vendor BLE stack sends a 3-byte
-   * status packet starting 0x02 whenever the printer is ready for the next
-   * chunk, and the host must answer with a 0xF0 credit.  A host that
-   * streams past unanswered status packets overruns the printer's RX
-   * buffer — cheap firmware reacts by resetting, which is exactly the
-   * "printer switches itself off when Print is pressed" failure.  The
-   * handshake is therefore honoured for every BLE printer, whether or not
-   * it is a known vendor family.
+   * The verified LuckPrinter protocol has no credit-byte handshake: the
+   * printer sends `02 <percent>` for a battery query and `01 <flags>` for a
+   * status query.  An earlier build treated a 3-byte `02 …` packet as a
+   * request and injected `0xF0` into the stream; in the middle of a raster
+   * that stray byte shifts every following row and can make the firmware
+   * abort the page.  Replies are therefore observed, never answered.
    *
-   * The battery percentage is read from the last byte of the vendor
-   * `10 FF 50 F1` reply.  On a printer that does not speak that protocol
-   * the notification carries something else entirely, so the reply is
-   * only interpreted as a battery level for a known vendor printer.
+   * The battery percentage is the last byte of the `10 FF 50 F1` reply.
+   * It is only interpreted for a known vendor printer, because an unknown
+   * printer's notification is not a battery level.
    */
   _onVendorData(data) {
     if (!data) return;
@@ -1231,42 +1230,21 @@ export class PrinterService extends Emitter {
     const len = data.byteLength ?? data.length;
     if (!len) return;
     const first = data.getUint8 ? data.getUint8(0) : (data[0] & 0xFF);
-    // A 3-byte packet starting 0x02 is the credit request.  A 2-byte
-    // 0x02 <pct> packet is the battery reply (10 FF 50 F1); treating that
-    // as a credit request injected a stray 0xF0 into the raster stream.
-    if (first === 0x02 && len >= 3 && this.transport === 'ble') {
-      this._flowSeen = true;
-      this._awaitingCredit = true;
-      this._grantCredit();
-      return;
-    }
+    // 0xAA / "OK" is the job-close acknowledgement.  There is nothing to
+    // send back; it only confirms the page was accepted.
+    if (first === 0xAA) return;
     if (!this.isVendorPrinter) return;
-    const pct = data.getUint8 ? data.getUint8(len - 1) : (data[len - 1] & 0xFF);
-    if (pct <= 100) {
-      this.batteryPercent = pct;
-      this.emit('battery', pct);
-      this.emit('state', this.snapshot());
-    }
-  }
-
-  /**
-   * Answers a printer status packet with the 0xF0 credit byte, using the
-   * same write style the job data uses.  A failed credit is harmless: the
-   * printer repeats its status packet, and _pump() stops waiting after a
-   * short timeout either way.
-   */
-  async _grantCredit() {
-    const ch = this._writeChar;
-    if (!ch) { this._awaitingCredit = false; return; }
-    try {
-      const credit = new Uint8Array([0xF0]);
-      if (ch.properties?.writeWithoutResponse && ch.writeValueWithoutResponse) {
-        await ch.writeValueWithoutResponse(credit);
-      } else if (ch.writeValueWithResponse) {
-        await ch.writeValueWithResponse(credit);
+    // Battery reply: 02 <percent> (and some firmware pads it to 3 bytes).
+    // The percentage is the byte after 0x02, not the last byte, so a padding
+    // byte cannot be mistaken for 100 %.
+    if (first === 0x02 && len >= 2) {
+      const pct = data.getUint8 ? data.getUint8(1) : (data[1] & 0xFF);
+      if (pct <= 100) {
+        this.batteryPercent = pct;
+        this.emit('battery', pct);
+        this.emit('state', this.snapshot());
       }
-    } catch (_) {}
-    this._awaitingCredit = false;
+    }
   }
 
   /* ── Sending ───────────────────────────────────────────── */
@@ -1367,16 +1345,6 @@ export class PrinterService extends Emitter {
           this._jobGap = 0;
           if (gap > 0) await new Promise(r => setTimeout(r, gap));
         }
-        // Vendor flow control: hold the next chunk while the printer is
-        // waiting for its 0xF0 credit.  Only printers that actually sent a
-        // status packet pause here, and never longer than 300 ms — a lost
-        // credit must not stall a page.
-        if (this.transport !== 'serial' && this._flowSeen && this._awaitingCredit) {
-          const waitStart = Date.now();
-          while (this._awaitingCredit && Date.now() - waitStart < 300) {
-            await new Promise(r => setTimeout(r, 10));
-          }
-        }
         const delay = this.transport === 'serial' ? 8 : this._writeDelayMs;
         if (delay > 0) await new Promise(r => setTimeout(r, delay));
       }
@@ -1438,18 +1406,20 @@ export class PrinterService extends Emitter {
    * `page` contains only the raster (or text body); the feed is a separate
    * segment so the firmware can finish the bitmap before it is asked to
    * advance.  Each segment carries the settle gap from JOB_GAPS.
+   *
+   * The order is the verified SDK order: enable, wake, density, raster.
+   * Sending density before the job is enabled leaves some firmware with a
+   * stale head setting and a job that starts in the wrong mode.
    */
   _frameSegments(page, { feedDots = 0 } = {}) {
     const vendor = this.usesVendorJob();
     const segments = [];
     if (vendor) {
-      segments.push({ bytes: setDensity(this.density), gap: JOB_GAPS.density });
-      segments.push({ bytes: printerWakeup(), gap: JOB_GAPS.wake });
       segments.push({ bytes: startPrintJob(), gap: JOB_GAPS.enable });
+      segments.push({ bytes: printerWakeup(), gap: JOB_GAPS.wake });
+      segments.push({ bytes: setDensity(this.density), gap: JOB_GAPS.density });
     }
-    // The raster settle gap is a vendor-firmware requirement.  A standard
-    // ESC/POS printer consumes the page from its own buffer and does not
-    // need the app to hold the link open.
+    // Let the firmware drain the bitmap before the feed/close segments.
     segments.push({
       bytes: page,
       gap: vendor && feedDots > 0 ? JOB_GAPS.raster : 0
@@ -1540,9 +1510,9 @@ export class PrinterService extends Emitter {
     this._lastPrintSig = sig;
     this._lastPrintAt = now;
 
-    // Known vendor firmware needs the job wrapper (density, wake burst, job
-    // open/close); a standard ESC/POS printer gets a bare page.  The feed
-    // is its own segment, after the raster has had time to drain.
+    // Known vendor firmware needs the job wrapper (job open, wake, density,
+    // job close); a standard ESC/POS printer gets a bare page.  The feed is
+    // its own segment, after the raster has had time to drain.
     return this.sendSegments(isTspl
       ? [{ bytes }]
       : this._frameSegments(bytes, { feedDots: PRINT_FEED_DOTS }));
@@ -1608,8 +1578,6 @@ export class PrinterService extends Emitter {
     this._clearGatt();
     this._port = null; this._writer = null; this._reader = null;
     this.batteryPercent = -1;
-    this._flowSeen = false;
-    this._awaitingCredit = false;
     this._setState('disconnected', 'Disconnected');
   }
 

@@ -333,10 +333,14 @@ Then set `https://your-domain.example/wonderful-api` in Settings → API endpoin
   links use the reference driver's 128-byte / 6 ms pacing. A write that the
   link rejects steps down automatically (182 → 91 → 45 → 20) and retries the
   same offset.
-* A vendor page is transmitted in protocol segments — density, wake, job
-  enable, raster, drain, feed, job close — with the same settle times as the
-  reference SDK. Sending the concatenated sequence as one burst could reset
-  the firmware's session state.
+* A vendor page is transmitted in protocol segments — job enable, wake,
+  density, raster, 2 s drain, feed, job close — with the same settle times
+  as the reference SDK. Concatenating the sequence into one burst could
+  reset the firmware's session state.
+* The ACKed iOS path is paced to the reference driver's throughput
+  (182 B / 10 ms ≈ 18 KB/s). Faster writes filled the print buffer and the
+  printer cut power after a few lines, even though every ATT write was
+  acknowledged.
 * Print darkness is exposed as Light/Medium/Dark (1/2/3) but written as the
   firmware's 0/1/2 range; value 3 (previously "Dark") was out of range and
   could drive the head at maximum heat.

@@ -63,29 +63,37 @@ bit 3 low battery, bits 4–6 overheat, bit 5 charging.
 ## Print sequence
 
 ```
+10 FF F1 03          enable printer / open job (mode 3)
+12 × 00              wake the print head
 10 FF 10 00 n        density (0..2)
-12 × 00              wake
-10 FF F1 03          open job
 1D 76 30 00 …        raster header + MSB-first 1-bpp data
 1B 4A n              feed (SDK default 80; this app uses 200 at 304 dpi
                      so the last lines clear the roller)
 10 FF F1 45          close job, wait for AA/OK
 ```
 
+The enable command comes **before** density.  The SDK's `enablePrinter`
+sets the job mode the later commands run in; sending density while the job
+is still closed leaves some firmware with a stale head setting.
+
 The reference implementation inserts short pauses between these groups:
 
 | Boundary | Pause |
 |---|---|
-| after density | 200 ms |
-| after wake | 300 ms |
 | after enable | 300 ms |
+| after wake | 300 ms |
+| after density | 200 ms |
 | after raster | ~2 s (let the firmware drain) |
 | after feed | 300 ms |
 | after close | ~3 s / wait for `AA` |
 
 This is not cosmetic. Sending the concatenated sequence as one continuous
 BLE burst makes the firmware's session state machine reset under load; the
-printer appears to switch itself off the moment Print is pressed.
+printer appears to switch itself off the moment Print is pressed.  The same
+happens if the raster is pushed much faster than the reference driver
+(~21 KB/s): the ATT acknowledgement only means the packet reached the BLE
+stack, not that the print buffer drained, and a full 576-dot page at
+~90 KB/s printed a few lines and then cut power.
 
 ## Raster
 
@@ -102,18 +110,18 @@ printer appears to switch itself off the moment Print is pressed.
 | Symptom | Cause | Fix |
 |---|---|---|
 | 30–60 s per page on iPhone | every BLE write was capped at 20 B, so a page took ~3,000 round-trips | use the negotiated MTU (182 B ACKed) or the reference 128 B / 6 ms no-response pacing |
-| printer powers off on Print | whole vendor job sent as one burst; out-of-range density (3); feed/stop arriving before the raster drained | segmented job with settle gaps; density mapped to 0..2; feed and close are separate segments |
+| printer powers off after a few lines | raster pushed at ~90 KB/s; ATT acks only prove the BLE stack received each packet, so the print buffer overran and the firmware reset | ACKed writes paced at the reference ~21 KB/s (182 B / 10 ms) |
 | nothing prints, printer stays on | bare raster sent outside the vendor job, or the stop/feed raced the raster | vendor framing for LuckPrinter families; explicit raster → drain → feed → close order |
 | unknown printers powered off on connect | `10 FF` commands sent by name guess to firmware that reads them as shutdown | `10 FF` controls only for known families; standard ESC/POS page otherwise; Settings override |
-| battery never updated | a 2-byte `02 <pct>` battery reply was mistaken for a 3-byte credit request | classify by length: 3 bytes = credit, 2 bytes = battery |
+| battery never updated | a 2-byte `02 <pct>` battery reply was mistaken for a status/credit request | read the percentage from byte 1, never answer a reply |
 
 ## iOS specifics
 
 - CoreBluetooth reports the negotiated MTU; `ble-capacitor.js` subtracts the
   3-byte ATT header and exposes it as `maxValueLength`.
-- The native plugin resolves `writeWithoutResponse` immediately. The credit
-  handshake (`0x02` → `0xF0`) and the 6 ms gap are what keep the printer's RX
-  buffer from overflowing.
+- The native plugin resolves `writeWithoutResponse` immediately, so the
+  app must pace the stream itself: 128 B / 6 ms on that path, or ~21 KB/s
+  on the ACKed path.  The traffic is never answered with credit bytes.
 - The link must stay up until the raster has drained. The app keeps the
   connection open through the feed/close segments; it does not disconnect
   after queueing the page.

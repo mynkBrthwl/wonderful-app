@@ -194,6 +194,12 @@ jobs:
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          # The action's default package list still includes the legacy
+          # `tools` package, which current cmdline-tools no longer publish;
+          # sdkmanager then exits 1 with "Failed to find package 'tools'".
+          # Ask only for a platform-tools + the API 36 platform Gradle needs.
+          packages: 'platform-tools platforms;android-36'
 
       - name: Install dependencies
         run: npm ci
