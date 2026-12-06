@@ -330,11 +330,7 @@ function drawMode() {
   const pos = (e) => {
     const r = pad.getBoundingClientRect();
     const t = e.touches?.[0] || e;
-    return { 
-      x: (t.clientX - r.left) * (pad.width / r.width), 
-      y: (t.clientY - r.top) * (pad.height / r.height),
-      t: e.timeStamp || Date.now()
-    };
+    return { x: (t.clientX - r.left) * (pad.width / r.width), y: (t.clientY - r.top) * (pad.height / r.height) };
   };
   const start = (e) => {
     e.preventDefault();
@@ -782,7 +778,7 @@ export function mountSwipeDarkScreen({
     recognizeTimer = 0;
     if (closed || !strokes.length) return;
 
-    const copy = strokes.map(stroke => stroke.map(p => [p.x, p.y, p.t]));
+    const copy = strokes.map(stroke => stroke.map(p => [p[0], p[1]]));
     strokes = [];
     active = null;
     paint();
@@ -808,8 +804,6 @@ export function mountSwipeDarkScreen({
       }
     } catch (_) {}
 
-    console.debug('Recognition result:', result);
-    
     if (!result?.char) {
       vibrate([8, 40, 8]);
       // A failed gesture must not silently cancel the pending auto-print.
