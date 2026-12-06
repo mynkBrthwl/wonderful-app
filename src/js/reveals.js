@@ -212,56 +212,70 @@ export function renderMagicSquare(tpl, total, opts = {}) {
     digitSize = cell * 0.40;
   }
 
-  // Grid weight follows the digits' own pen: the rendered stroke is the
-  // chosen pen width, so the ruled lines and the numbers match.
+  // Grid weight is exactly the digits' own stroke: drawHandText draws the
+  // fill plus a round outline of `extra`, so the ruled lines use the same
+  // total thickness instead of a separate guess.
+  const digitUnit = digitSize * (style.scale ?? 1);
   const gridWidth = style.hand
-    ? Math.max(1.4, digitSize * style.pen * 1.15)
+    ? style.pen * digitUnit * 1.1 + Math.max(0, style.pen - 0.05) * digitUnit * 0.5
     : Math.max(2, digitSize * 0.11);
 
-  // Hand-drawn 4×4 grid.  Every line gets its own 2–4° angle, its own
-  // overhang and a small offset, so the horizontals do not all lean the same
-  // way and the verticals do not all lean the same way — the slightly-off,
-  // ruled-by-hand look — while each individual line stays straight and
-  // smooth.  Tilting the whole block was not enough: a real hand rules each
-  // line separately.
+  // Hand-ruled 4×4 grid.  The four cells on each axis are not identical:
+  // the internal lines sit at slightly uneven spacings, like a square ruled
+  // by hand.  Each line also leans by only 0.5–1° (a touch, not a tilt) so
+  // the square still reads as ruled rather than sloppy.
   const rnd = mulberry32(0x51A7 + n * 31 + orientation * 7);
+  const xs = [0];
+  const ys = [0];
+  for (let i = 1; i < 4; i++) {
+    xs.push(i / 4 + (rnd() - 0.5) * 0.05);
+    ys.push(i / 4 + (rnd() - 0.5) * 0.05);
+  }
+  xs.push(1);
+  ys.push(1);
+
   const tilt = (len) => {
-    const deg = (2 + rnd() * 2) * (rnd() < 0.5 ? -1 : 1);
+    const deg = (0.5 + rnd() * 0.5) * (rnd() < 0.5 ? -1 : 1);
     return Math.tan((deg * Math.PI) / 180) * len;
   };
-  const edgeJitter = () => (rnd() - 0.5) * 1.0 * scale;
+  const edgeJitter = () => (rnd() - 0.5) * 0.8 * scale;
+
+  // Horizontal rules.
   for (let i = 0; i <= 4; i++) {
-    const p = i / 4;
     const overL = (1 + rnd() * 7) * scale;
     const overR = (1 + rnd() * 7) * scale;
-    const overT = (1 + rnd() * 7) * scale;
-    const overB = (1 + rnd() * 7) * scale;
-    const weight = gridWidth * (0.97 + rnd() * 0.06);
-
+    const weight = gridWidth;
     const xa = left - overL + edgeJitter();
     const xb = left + side + overR + edgeJitter();
-    const yc = top + side * p + edgeJitter() * 0.3;
+    const yc = top + side * ys[i] + edgeJitter() * 0.3;
     const dy = tilt(xb - xa);
     drawPencilLine(ctx, xa, yc - dy / 2, xb, yc + dy / 2, rnd, {
       scale, ink: style.ink, width: weight,
-      wobble: 0.34 * scale, alpha: 0.97, extend: 0
+      wobble: 0.3 * scale, alpha: 0.98, extend: 0
     });
-
+  }
+  // Vertical rules.
+  for (let i = 0; i <= 4; i++) {
+    const overT = (1 + rnd() * 7) * scale;
+    const overB = (1 + rnd() * 7) * scale;
+    const weight = gridWidth;
     const ya = top - overT + edgeJitter();
     const yb = top + side + overB + edgeJitter();
-    const xc = left + side * p + edgeJitter() * 0.3;
+    const xc = left + side * xs[i] + edgeJitter() * 0.3;
     const dx = tilt(yb - ya);
     drawPencilLine(ctx, xc - dx / 2, ya, xc + dx / 2, yb, rnd, {
       scale, ink: style.ink, width: weight,
-      wobble: 0.34 * scale, alpha: 0.97, extend: 0
+      wobble: 0.3 * scale, alpha: 0.98, extend: 0
     });
   }
 
   for (let r = 0; r < 4; r++) {
     for (let c = 0; c < 4; c++) {
       const value = String(grid[r][c]);
-      const cx = left + cell * (c + 0.5) + (rnd() - 0.5) * cell * 0.04;
-      const cy = top + cell * (r + 0.5) + (rnd() - 0.5) * cell * 0.04;
+      // Cell centres follow the uneven line positions so the numbers stay
+      // centred in their (slightly irregular) cells.
+      const cx = left + side * (xs[c] + xs[c + 1]) / 2 + (rnd() - 0.5) * cell * 0.04;
+      const cy = top + side * (ys[r] + ys[r + 1]) / 2 + (rnd() - 0.5) * cell * 0.04;
       if (style.hand) {
         ctx.save();
         ctx.translate(cx, cy);
@@ -458,7 +472,12 @@ export function renderClock(tpl, hour, minute, opts = {}) {
 
   const cx = W / 2;
   const cy = H / 2 + 8 * scale;
-  const radius = Math.min(W * 0.36, H * 0.33);
+  // The ring grows with the text-height setting so bigger numbers still sit
+  // comfortably inside it, but it is capped so it can never overrun the
+  // paper.
+  const textScale = Math.max(0.5, Math.min(3, style.scale ?? 1));
+  const grow = Math.min(1.22, 0.82 + textScale * 0.18);
+  const radius = Math.min(W * 0.36, H * 0.33) * grow;
   // A fresh shape per render: the same time printed twice must not produce
   // the same ring.  `opts.seed` is only used by tests/exports that need a
   // repeatable drawing.

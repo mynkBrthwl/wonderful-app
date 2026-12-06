@@ -210,10 +210,10 @@ try {
   const htmlSrc = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
   const clearButton = /id="mode-clear"[^>]*>\s*Clear\s*</.test(htmlSrc);
   const clearHook = /\$\('#mode-clear'\)[\s\S]{0,900}?mode\.onClear/.test(appSrc);
-  // The black screen itself needs a way to wipe the prediction too: it
-  // shows nothing, so the only way out is a control on the surface.
-  const darkClear = swipeBody.includes('swipe-dark-clear') &&
-    swipeBody.includes('const clear = () =>');
+  // The black screen itself deliberately has no on-surface Clear button any
+  // more (it used to sit in the corner); clearing is done from the mode
+  // header.  The `clear` action still exists for the Delete key.
+  const darkClear = swipeBody.includes('const clear = () =>');
   console.log(clearButton && clearHook && darkClear
     ? '✅ every mode offers a Clear button for the output'
     : '❌ the output cannot be cleared');
