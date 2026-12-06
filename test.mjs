@@ -9,7 +9,7 @@ import { fileURLToPath } from 'url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-console.log('🔍 Running Wonderful App tests...');
+console.log('🔍 Running Wonderfool tests...');
 
 // Check if all required files exist
 const requiredFiles = [
@@ -63,7 +63,7 @@ if (missingFiles.length > 0) {
 // Check if dev server is running
 try {
   const response = execSync('curl -s http://localhost:8080/', { timeout: 2000 });
-  if (response.includes('Wonderful App')) {
+  if (response.includes('Wonderfool')) {
     console.log('✅ Dev server is running');
   } else {
     console.log('❌ Dev server not responding correctly');
@@ -111,7 +111,7 @@ try {
     `curl -s -H 'Accept: text/html' "http://localhost:8080/api?value=HELLO"`,
     { timeout: 3000 }
   ).toString();
-  console.log(page.includes('Wonderful App API mock') && page.includes('name="value"')
+  console.log(page.includes('Wonderfool API mock') && page.includes('name="value"')
     ? '✅ /api shows an input form in a browser'
     : '❌ /api browser form missing');
 } catch (e) {

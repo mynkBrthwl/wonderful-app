@@ -1,7 +1,7 @@
 // Simple script to help export handwriting from the browser
 console.log('📝 Handwriting Export Instructions:');
 console.log('');
-console.log('1. Open the Wonderful App: http://localhost:8080');
+console.log('1. Open the Wonderfool: http://localhost:8080');
 console.log('2. Open browser developer tools (F12)');
 console.log('3. Go to the Console tab');
 console.log('4. Paste and run the following commands:');

@@ -1,5 +1,5 @@
 /* ═══════════════════════════════════════════════════════════
-   Wonderful App — app controller.
+   Wonderfool — app controller.
    Navigation between Home, Templates, Settings, Mode and Printer,
    plus the shared print-preview pipeline.
    ═══════════════════════════════════════════════════════════ */
@@ -12,8 +12,8 @@ import {
 import { printer, PRINT_WIDTH_CHOICES, DEFAULT_PRINT_WIDTH, isCompactHeadPrinter, COMPACT_PRINT_WIDTH } from './printer.js';
 import {
   listHands, getHand, getActiveHandId, setActiveHandId, deleteHand,
-  renameHand, exportHand, importHand, handCoverage, renderHandSample,
-  DEFAULT_HAND_ID
+  hasStoredHand, renameHand, exportHand, importHand, handCoverage,
+  renderHandSample, DEFAULT_HAND_ID
 } from './handwriting.js';
 import { mountHandCapture } from './hand-capture.js';
 import { isSppAvailable, listBonded } from './spp-capacitor.js';
@@ -48,6 +48,14 @@ const QUIET_FIELD = {
 /** Builds a text field that does not trigger the iOS keyboard sounds. */
 function quietField(tag, attrs = {}) {
   return h(tag, { ...QUIET_FIELD, ...attrs });
+}
+
+/** A labelled form control used by the template editor. */
+function formBlock(label, control, hint) {
+  return h('div', { class: 'form-block' },
+    h('div', { class: 'form-label' }, label),
+    control,
+    hint ? h('div', { class: 'form-hint' }, hint) : null);
 }
 
 /* ── Settings persistence ────────────────────────────────── */
@@ -124,7 +132,7 @@ function loadSettings() {
     handSlant: 8,
     handPen: 10,
     handWeight: 100,
-    handSmooth: 2,
+    handSmooth: 3,
     handScale: 100,
     inkColor: '#111111',
     printWidthDots: DEFAULT_PRINT_WIDTH,
@@ -279,19 +287,19 @@ function showPreview(t) {
     texture: true,
     hand: {
       id: s.handId || getActiveHandId(),
-      jitter: (100 - s.handNeatness) / 100,
-      slant: s.handSlant,
-      pen: s.handPen / 100,
-      weight: (s.handWeight ?? 100) / 100,
-      smooth: s.handSmooth ?? 2,
+      jitter: 0.16,
+      slant: 8,
+      pen: (s.handPen ?? 10) / 100,
+      smooth: s.handSmooth ?? 3,
       scale: s.handScale / 100
     }
   });
   const paper = PAPER[t.paper] || PAPER.receipt;
+  const pageH = Number(t.pageLength) > 0 ? Number(t.pageLength) : paper.h;
   const wrap = h('div', {},
     h('div', { class: 'canvas-wrap', style: 'background:#fff;border-radius:12px;overflow:hidden' }, canvas),
     h('p', { class: 'hint mt' },
-      `${paper.label} · ${paper.w}×${paper.h} dots · ${(t.fields || []).length} field(s)`));
+      `${paper.label} · ${paper.w}×${pageH} dots · ${(t.fields || []).length} field(s)`));
   modal({ title: t.name, body: wrap, confirmText: null, cancelText: 'Close' });
 }
 
@@ -301,16 +309,26 @@ function editTemplate(t) {
   for (const g of GLYPH_TYPES) glyph.append(h('option', { value: g, selected: g === t.glyph }, g));
   const paper = h('select', {});
   for (const [k, v] of Object.entries(PAPER)) paper.append(h('option', { value: k, selected: k === t.paper }, `${v.label} (${v.w}×${v.h})`));
+  const length = quietField('input', {
+    type: 'number', min: '80', max: '4000', step: '10', inputmode: 'numeric',
+    value: t.pageLength ?? '',
+    placeholder: String((PAPER[t.paper] || PAPER.receipt).h)
+  });
+  paper.addEventListener('change', () => {
+    length.placeholder = String((PAPER[paper.value] || PAPER.receipt).h);
+  });
   const fields = quietField('textarea', { rows: '4', placeholder: 'One field per line' });
   fields.value = (t.fields || []).join('\n');
   const rank = quietField('input', { type: 'number', min: '1', step: '1', value: t.playlistRank ?? '', placeholder: 'Not set' });
 
   const body = h('div', {},
-    name,
-    h('div', { class: 'row' }, h('span', { class: 'grow', style: 'font-size:13px;color:var(--fg-2)' }, 'Glyph'), glyph),
-    h('div', { class: 'row mt' }, h('span', { class: 'grow', style: 'font-size:13px;color:var(--fg-2)' }, 'Paper'), paper),
-    h('div', { class: 'row mt' }, h('span', { class: 'grow', style: 'font-size:13px;color:var(--fg-2)' }, 'Playlist rank'), rank),
-    h('div', { class: 'mt' }, fields),
+    formBlock('Name', name),
+    formBlock('Glyph', glyph),
+    formBlock('Paper', paper),
+    formBlock('Page length (dots)', length,
+      'Width stays fixed at 576 dots. Leave blank for the paper default.'),
+    formBlock('Playlist rank', rank),
+    formBlock('Fields (one per line)', fields),
     h('div', { class: 'toolbar' },
       h('button', { class: 'tool', onclick: () => { state.templates = removeTemplate(state.templates, t.id); buildTemplates(); closeModal(); toast('Template deleted'); } }, 'Delete'),
       h('button', { class: 'tool', onclick: () => { const nt = { ...t }; delete nt.id; modal({ title: 'New template', body: cloneForNew(t), confirmText: 'Create', onConfirm: () => { const name2 = $('#modal-card input')?.value?.trim(); if (!name2) return false; state.templates = upsertTemplate(state.templates, { ...nt, id: newTemplateId(), name: name2 }); buildTemplates(); toast('Template created'); } }); } }, 'Duplicate')
@@ -324,11 +342,15 @@ function editTemplate(t) {
     onConfirm: () => {
       const n = name.value.trim();
       if (!n) { toast('Name required'); return false; }
+      const pageLength = parseInt(length.value, 10);
       state.templates = upsertTemplate(state.templates, {
         ...t,
         name: n,
         glyph: glyph.value,
         paper: paper.value,
+        pageLength: Number.isFinite(pageLength)
+          ? Math.max(80, Math.min(4000, pageLength))
+          : null,
         playlistRank: rank.value ? Math.max(1, parseInt(rank.value, 10)) : null,
         fields: fields.value.split('\n').map(s => s.trim()).filter(Boolean)
       });
@@ -348,21 +370,35 @@ $('#tpl-add').addEventListener('click', () => {
   for (const g of GLYPH_TYPES) glyph.append(h('option', { value: g }, g));
   const paper = h('select', {});
   for (const [k, v] of Object.entries(PAPER)) paper.append(h('option', { value: k, selected: k === 'receipt' }, `${v.label} (${v.w}×${v.h})`));
+  const length = quietField('input', {
+    type: 'number', min: '80', max: '4000', step: '10', inputmode: 'numeric',
+    placeholder: String(PAPER.receipt.h)
+  });
+  paper.addEventListener('change', () => {
+    length.placeholder = String((PAPER[paper.value] || PAPER.receipt).h);
+  });
   const fields = quietField('textarea', { rows: '3', placeholder: 'One field per line' });
   fields.value = 'Prediction';
 
   modal({
     title: 'New template',
-    body: h('div', {}, name,
-      h('div', { class: 'row' }, h('span', { class: 'grow', style: 'font-size:13px;color:var(--fg-2)' }, 'Glyph'), glyph),
-      h('div', { class: 'row mt' }, h('span', { class: 'grow', style: 'font-size:13px;color:var(--fg-2)' }, 'Paper'), paper),
-      h('div', { class: 'mt' }, fields)),
+    body: h('div', {},
+      formBlock('Name', name),
+      formBlock('Glyph', glyph),
+      formBlock('Paper', paper),
+      formBlock('Page length (dots)', length,
+        'Width stays fixed at 576 dots. Leave blank for the paper default.'),
+      formBlock('Fields (one per line)', fields)),
     confirmText: 'Create',
     onConfirm: () => {
       const n = name.value.trim();
       if (!n) { toast('Name required'); return false; }
+      const pageLength = parseInt(length.value, 10);
       state.templates = upsertTemplate(state.templates, {
         id: newTemplateId(), name: n, glyph: glyph.value, paper: paper.value,
+        pageLength: Number.isFinite(pageLength)
+          ? Math.max(80, Math.min(4000, pageLength))
+          : null,
         fields: fields.value.split('\n').map(s => s.trim()).filter(Boolean),
         playlistRank: null, enabled: true
       });
@@ -396,7 +432,7 @@ $('#tpl-import').addEventListener('click', () => {
       toast('Import failed: ' + err.message);
     }
   });
-  modal({ title: 'Import templates', body: h('div', {}, input, h('p', { class: 'hint' }, 'Choose a Wonderful App template JSON file.')), confirmText: null, cancelText: 'Done' });
+  modal({ title: 'Import templates', body: h('div', {}, input, h('p', { class: 'hint' }, 'Choose a Wonderfool template JSON file.')), confirmText: null, cancelText: 'Done' });
 });
 
 /* ═══ Settings ══════════════════════════════════════════════ */
@@ -486,7 +522,7 @@ function buildSettings() {
   /* ── Handwriting ───────────────────────────────────────── */
   const activeHand = getHand(s.handId || getActiveHandId());
   const cov = handCoverage(activeHand);
-  const userHands = listHands().filter(x => !x.builtin && !x.preloaded);
+  const editableHands = listHands().filter(x => !x.builtin);
 
   const handToggleRow = h('div', { class: 'set-row' },
     h('div', { class: 'grow' },
@@ -511,15 +547,15 @@ function buildSettings() {
     h('svg', { class: 'chev', viewBox: '0 0 24 24' }, h('path', { d: 'M9 5l7 7-7 7' }))
   );
 
-  const manageRow = userHands.length
-    ? h('div', { class: 'set-row tappable', onclick: openManageHands },
-        h('div', { class: 'grow' }, h('div', { class: 'name' }, 'Manage hands')),
-        h('div', { class: 'val' }, String(userHands.length)),
-        h('svg', { class: 'chev', viewBox: '0 0 24 24' }, h('path', { d: 'M9 5l7 7-7 7' })))
-    : null;
+  const manageRow = h('div', { class: 'set-row tappable', onclick: openManageHands },
+    h('div', { class: 'grow' }, h('div', { class: 'name' }, 'Manage hands'),
+      h('div', { class: 'val' }, 'Delete or reset recorded handwriting')),
+    h('div', { class: 'val' }, String(editableHands.length)),
+    h('svg', { class: 'chev', viewBox: '0 0 24 24' }, h('path', { d: 'M9 5l7 7-7 7' }))
+  );
 
-  // Live sample so Neatness / Smoothing / Pen can be judged without leaving
-  // Settings.  It re-renders on input, not just on release.
+  // Live sample so thickness / height / smoothness can be judged without
+  // leaving Settings.
   const handSample = h('canvas', { class: 'hand-settings-sample', width: '520', height: '190' });
   let handSampleTimer = 0;
   const paintHandSample = () => {
@@ -529,10 +565,10 @@ function buildSettings() {
       renderHandSample(handSample, 'The quick fox 0123', {
         hand,
         size: 26 * ((s.handScale ?? 100) / 100),
-        jitter: (100 - s.handNeatness) / 100,
-        slant: (s.handSlant * Math.PI) / 180,
-        pen: (s.handPen / 100) * ((s.handWeight ?? 100) / 100),
-        smooth: s.handSmooth ?? 2,
+        jitter: 0.16,
+        slant: (8 * Math.PI) / 180,
+        pen: (s.handPen ?? 10) / 100,
+        smooth: s.handSmooth ?? 3,
         ink: s.inkColor || '#111111'
       });
     }, 40);
@@ -544,6 +580,38 @@ function buildSettings() {
     v => { s[key] = v; paintHandSample(); }
   );
 
+  // Four thickness presets, like Draw mode.  Each is a pen size relative to
+  // the glyph height; the dot shows the resulting printed weight.
+  const PEN_PRESETS = [6, 10, 14, 18];
+  const penBtns = PEN_PRESETS.map(v => h('button', {
+    class: 'tool',
+    'aria-label': `Handwriting thickness ${v}`,
+    onclick: () => {
+      s.handPen = v;
+      persistSettings();
+      refreshHandTools();
+      paintHandSample();
+    }
+  }, h('span', {
+    class: 'pen-dot',
+    style: `width:${Math.round(4 + v * 0.85)}px;height:${Math.round(4 + v * 0.85)}px`
+  })));
+  const refreshHandTools = () => {
+    let nearest = 0;
+    PEN_PRESETS.forEach((v, i) => {
+      if (Math.abs(v - (s.handPen ?? 10)) < Math.abs(PEN_PRESETS[nearest] - (s.handPen ?? 10))) nearest = i;
+    });
+    penBtns.forEach((b, i) => b.classList.toggle('on', i === nearest));
+  };
+  refreshHandTools();
+
+  const thicknessRow = h('div', { class: 'set-row' },
+    h('div', { class: 'grow' },
+      h('div', { class: 'name' }, 'Pen thickness'),
+      h('div', { class: 'val' }, 'Thin to thick')),
+    h('div', { class: 'toolbar', style: 'margin-top:0;gap:6px' }, penBtns)
+  );
+
   const handGroup = h('div', { class: 'set-group' },
     h('div', { class: 'set-group-label' }, 'Handwriting'),
     h('div', { class: 'set-card' },
@@ -551,17 +619,14 @@ function buildSettings() {
       styleRow,
       recordRow,
       manageRow,
-      handSlider('Neatness', s.handNeatness, 0, 100, 'handNeatness'),
-      handSlider('Slant', s.handSlant, 0, 20, 'handSlant'),
-      handSlider('Pen', s.handPen, 4, 20, 'handPen'),
-      handSlider('Weight', s.handWeight ?? 100, 50, 200, 'handWeight'),
-      handSlider('Smoothing', s.handSmooth ?? 2, 0, 4, 'handSmooth'),
-      handSlider('Size', s.handScale, 50, 150, 'handScale')
+      thicknessRow,
+      handSlider('Text height', s.handScale, 60, 160, 'handScale'),
+      handSlider('Smoothness', s.handSmooth ?? 3, 2, 4, 'handSmooth')
     ),
     h('div', { class: 'hand-settings-preview' }, handSample),
     h('p', { class: 'hint', style: 'padding:8px 16px 0' },
-      'Live sample — every prediction is drawn fresh from your strokes with a new variant, ' +
-      'pen pressure, slant and baseline drift each print.')
+      'Live sample — every prediction is drawn fresh from your strokes with a new variant ' +
+      'and smooth, Notes-like curves.')
   );
   paintHandSample();
 
@@ -741,7 +806,7 @@ function buildSettings() {
     h('div', { class: 'set-card' },
       navRow('Printing on iPhone / iPad', 'Bluetooth setup', openIosPrintingGuide),
       navRow('Feature guide', 'How every mode works', openGuide),
-      navRow('About Wonderful App', 'V1.6.0 · Native iOS + web', openAbout)
+      navRow('About Wonderfool', 'V1.6.0 · Native iOS + web', openAbout)
     )
   );
 
@@ -798,10 +863,10 @@ function editApiEndpoint() {
 
 function openAbout() {
   modal({
-    title: 'Wonderful App',
+    title: 'Wonderfool',
     body: h('div', {},
       h('p', {}, 'Create and print physical predictions with complete control over your performance.'),
-      h('p', { class: 'hint' }, 'Wonderful App · V1.6.0'),
+      h('p', { class: 'hint' }, 'Wonderfool · V1.6.0'),
       h('p', { class: 'hint' }, 'An independent app for creative purposes.'))
   });
 }
@@ -843,7 +908,7 @@ function openIosPrintingGuide() {
       step(1, 'Install Bluefy from the App Store.'),
       step(2, 'Tap “Copy page link” below.'),
       step(3, 'Open Bluefy and paste the link into its address bar.'),
-      step(4, 'In Wonderful App, tap the printer icon → Scan for printers → select your printer.'),
+      step(4, 'In Wonderfool, tap the printer icon → Scan for printers → select your printer.'),
       step(5, 'Keep Bluefy open while printing. Netlify already provides the HTTPS ' +
         'connection Web Bluetooth requires.'),
       h('div', { class: 'toolbar mt' },
@@ -1005,32 +1070,43 @@ function openHandPicker(onChange) {
 
 function openManageHands() {
   const body = h('div', {});
-  const hands = listHands().filter(h => !h.builtin && !h.preloaded);
+  const hands = listHands().filter(h => !h.builtin);
+  const anyStored = hands.some(h => hasStoredHand(h.id));
 
-  if (!hands.length) {
+  if (!anyStored) {
     body.append(h('p', { class: 'hint', style: 'padding:4px 0 12px' },
       'No custom hands yet. Record one from Settings → Record my handwriting.'));
   }
 
   for (const hand of hands) {
     const cov = handCoverage(hand);
+    const stored = hasStoredHand(hand.id);
     body.append(h('div', { class: 'set-row' },
       h('div', { class: 'grow' },
         h('div', { class: 'name' }, hand.name),
-        h('div', { class: 'val' }, `${cov.recorded} glyphs`)),
-      h('button', { class: 'tool', onclick: () => renameFlow(hand) }, 'Rename'),
+        h('div', { class: 'val' },
+          `${cov.recorded} glyphs${hand.preloaded ? ' · bundled' : ''}`)),
+      stored && !hand.preloaded
+        ? h('button', { class: 'tool', onclick: () => renameFlow(hand) }, 'Rename')
+        : null,
       h('button', {
         class: 'tool',
+        disabled: !stored,
+        style: stored ? '' : 'opacity:.35',
         onclick: () => {
-          if (!confirm(`Delete “${hand.name}”?`)) return;
-          deleteHand(hand.id);
+          if (!stored) return;
+          const msg = hand.preloaded
+            ? `Reset “${hand.name}” and remove the glyphs recorded on this device? The bundled hand is kept.`
+            : `Delete “${hand.name}”?`;
+          if (!confirm(msg)) return;
+          if (!deleteHand(hand.id)) return;
           if (state.settings.handId === hand.id) state.settings.handId = DEFAULT_HAND_ID;
           persistSettings();
           buildSettings();
           closeModal();
-          toast('Handwriting deleted');
+          toast(hand.preloaded ? 'Handwriting reset' : 'Handwriting deleted');
         }
-      }, 'Delete')
+      }, hand.preloaded ? 'Reset' : 'Delete')
     ));
   }
 
@@ -1174,11 +1250,10 @@ function renderOpts() {
     showLabels: s.showLabels,
     hand: {
       id: s.handId || getActiveHandId(),
-      jitter: (100 - s.handNeatness) / 100,
-      slant: s.handSlant,
-      pen: s.handPen / 100,
-      weight: (s.handWeight ?? 100) / 100,
-      smooth: s.handSmooth ?? 2,
+      jitter: 0.16,
+      slant: 8,
+      pen: (s.handPen ?? 10) / 100,
+      smooth: s.handSmooth ?? 3,
       scale: s.handScale / 100
     }
   };

@@ -262,7 +262,13 @@ function notesMode() {
 /* ═══ 4. Draw ══════════════════════════════════════════════ */
 function drawMode() {
   const wrap = h('div');
-  const pad = h('canvas', { class: 'draw-pad', width: '576', height: '576' });
+
+  // Draw at 3× the print head width.  The thermal raster is 576 dots, but
+  // painting at 576 gives one-dot stair-steps; a 1728-px canvas is box-
+  // filtered down by printImage, so curves arrive at the head smooth.
+  const SS = 3;
+  const PAD = 576 * SS;
+  const pad = h('canvas', { class: 'draw-pad', width: String(PAD), height: String(PAD) });
   const ctx2 = pad.getContext('2d');
   const INK = '#111';
 
@@ -270,28 +276,57 @@ function drawMode() {
   // rebuild the page exactly as it was drawn instead of fading pixels.
   let strokes = [];
   let active = null;
-  let width = 5;
+  let width = 6 * SS;
   let pencil = false;
+
+  // Quadratic path through the midpoints: the same smoothing the iOS Notes
+  // pen uses.  Straight lineTo segments are what produced the visible
+  // zigzag on diagonal strokes.
+  const tracePath = (points) => {
+    if (!points.length) return;
+    ctx2.moveTo(points[0].x, points[0].y);
+    if (points.length === 2) {
+      ctx2.lineTo(points[1].x, points[1].y);
+      return;
+    }
+    for (let i = 1; i < points.length - 1; i++) {
+      const p = points[i];
+      const n = points[i + 1];
+      ctx2.quadraticCurveTo(p.x, p.y, (p.x + n.x) / 2, (p.y + n.y) / 2);
+    }
+    const last = points[points.length - 1];
+    ctx2.lineTo(last.x, last.y);
+  };
 
   const paintStroke = (s) => {
     ctx2.strokeStyle = INK;
-    ctx2.globalAlpha = s.pencil ? 0.5 : 1;
+    ctx2.globalAlpha = s.pencil ? 0.45 : 1;
     ctx2.lineWidth = s.width;
+    ctx2.lineCap = 'round';
+    ctx2.lineJoin = 'round';
     ctx2.beginPath();
-    s.points.forEach((p, i) => i ? ctx2.lineTo(p.x, p.y) : ctx2.moveTo(p.x, p.y));
+    tracePath(s.points);
     ctx2.stroke();
     ctx2.globalAlpha = 1;
   };
   const paintAll = () => {
     ctx2.fillStyle = '#fff';
     ctx2.fillRect(0, 0, pad.width, pad.height);
-    ctx2.lineCap = 'round';
-    ctx2.lineJoin = 'round';
     for (const s of strokes) paintStroke(s);
   };
   paintAll();
 
   let drawing = false;
+  let paintQueued = false;
+  const queuePaint = () => {
+    if (paintQueued) return;
+    paintQueued = true;
+    requestAnimationFrame(() => {
+      paintQueued = false;
+      paintAll();
+    });
+  };
+
   const pos = (e) => {
     const r = pad.getBoundingClientRect();
     const t = e.touches?.[0] || e;
@@ -303,21 +338,25 @@ function drawMode() {
     const p = pos(e);
     active = { points: [p], width, pencil };
     strokes.push(active);
-    ctx2.lineCap = 'round';
-    ctx2.lineJoin = 'round';
-    ctx2.strokeStyle = INK;
-    ctx2.globalAlpha = pencil ? 0.5 : 1;
-    ctx2.lineWidth = width;
-    ctx2.beginPath();
-    ctx2.moveTo(p.x, p.y);
+    queuePaint();
   };
   const move = (e) => {
     if (!drawing || !active) return;
     e.preventDefault();
-    const p = pos(e);
-    active.points.push(p);
-    ctx2.lineTo(p.x, p.y);
-    ctx2.stroke();
+    const coalesced = e.getCoalescedEvents?.();
+    const events = (coalesced && coalesced.length) ? coalesced : [e];
+    for (const ev of events) {
+      const p = pos(ev);
+      const last = active.points[active.points.length - 1];
+      // Ignore sub-dot noise, then ease toward the new sample.  This keeps
+      // the pen line calm instead of following every finger tremor.
+      if (Math.hypot(p.x - last.x, p.y - last.y) < 2.2) continue;
+      active.points.push({
+        x: last.x + (p.x - last.x) * 0.62,
+        y: last.y + (p.y - last.y) * 0.62
+      });
+    }
+    queuePaint();
   };
   const end = () => { drawing = false; active = null; refreshTools(); };
 
@@ -325,8 +364,6 @@ function drawMode() {
   pad.addEventListener('pointermove', move);
   window.addEventListener('pointerup', end);
   window.addEventListener('pointercancel', end);
-  pad.addEventListener('touchstart', start, { passive: false });
-  pad.addEventListener('touchmove', move, { passive: false });
 
   const clearPad = () => {
     strokes = [];
@@ -342,12 +379,13 @@ function drawMode() {
     refreshTools();
   };
 
-  // Pen thicknesses in pad pixels (the pad prints 1:1 at 576 dots).
+  // Pen thicknesses in printed dots (the pad renders 3× and is scaled down
+  // to the 576-dot head on print).
   const THICKNESSES = [3, 6, 12, 22];
   const widthBtns = THICKNESSES.map(w => h('button', {
     class: 'tool',
     'aria-label': `Pen thickness ${Math.round(w / 576 * 25.4 * 10) / 10} mm`,
-    onclick: () => { width = w; refreshTools(); }
+    onclick: () => { width = w * SS; refreshTools(); }
   }, h('span', { class: 'pen-dot', style: `width:${Math.round(5 + w * 0.9)}px;height:${Math.round(5 + w * 0.9)}px` })));
 
   const pencilBtn = h('button', { class: 'tool', onclick: () => { pencil = !pencil; refreshTools(); } }, 'Pencil');
@@ -355,7 +393,7 @@ function drawMode() {
   const clearBtn = h('button', { class: 'tool', onclick: clearPad }, 'Clear');
 
   function refreshTools() {
-    widthBtns.forEach((b, i) => b.classList.toggle('on', THICKNESSES[i] === width));
+    widthBtns.forEach((b, i) => b.classList.toggle('on', THICKNESSES[i] * SS === width));
     pencilBtn.classList.toggle('on', pencil);
     undoBtn.disabled = !strokes.length && !active;
     undoBtn.style.opacity = undoBtn.disabled ? '0.4' : '';

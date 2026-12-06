@@ -152,9 +152,9 @@ function drawPencilLine(ctx, x1, y1, x2, y2, rnd, opts = {}) {
   for (let i = 0; i <= steps; i++) {
     const t = i / steps;
     const curve = Math.sin(t * Math.PI) * bow;
-    const tremble = Math.sin(t * Math.PI * 2.3 + phase) * wobble * 0.4 +
-      (rnd() - 0.5) * wobble;
-    const along = (rnd() - 0.5) * 0.6 * scale;
+    const tremble = Math.sin(t * Math.PI * 2.3 + phase) * wobble * 0.5 +
+      (rnd() - 0.5) * wobble * 0.5;
+    const along = (rnd() - 0.5) * 0.2 * scale;
     const px = sx + (ex - sx) * t + nx * (curve + tremble) + ux * along;
     const py = sy + (ey - sy) * t + ny * (curve + tremble) + uy * along;
     if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
@@ -184,7 +184,7 @@ export function renderMagicSquare(tpl, total, opts = {}) {
   // little inside the cell so a wide recorded hand still fits.
   const digits = Math.max(...grid.flat()).toString().length;
   const grow = digits >= 3 ? 1 : 0;
-  const side = Math.min(W * (0.84 + grow * 0.045), H * (0.64 + grow * 0.075));
+  const side = Math.min(W * (0.92 + grow * 0.02), H * (0.78 + grow * 0.03));
   const left = (W - side) / 2;
   const top = Math.max(54 * scale, (H - side) / 2 + 10 * scale);
   const cell = side / 4;
@@ -218,33 +218,35 @@ export function renderMagicSquare(tpl, total, opts = {}) {
     ? Math.max(1.4, digitSize * style.pen * 1.15)
     : Math.max(2, digitSize * 0.11);
 
-  // Hand-drawn border + 4×4 grid.  Each line is a single smooth stroke with
-  // a very slight bow and uneven ends, overhanging the outer corners a
-  // little.  The wobble is kept well under half a printed dot: at 304 dpi
-  // anything more reads as a squiggle rather than a ruled line.
+  // Hand-drawn 4×4 grid.  Every line gets its own tiny slope and its own
+  // overhang, so the horizontals do not all lean the same way and the
+  // verticals do not all lean the same way — the slightly-off, ruled-by-hand
+  // look — while each individual line stays straight and smooth.
   const rnd = mulberry32(0x51A7 + n * 31 + orientation * 7);
-  ctx.save();
-  ctx.translate(W / 2, H / 2);
-  ctx.rotate((rnd() - 0.5) * 0.014);
-  ctx.translate(-W / 2, -H / 2);
+  const tilt = () => (rnd() - 0.5) * 2.6 * scale;
+  const edgeJitter = () => (rnd() - 0.5) * 1.0 * scale;
   for (let i = 0; i <= 4; i++) {
     const p = i / 4;
-    const jitter = () => (rnd() - 0.5) * 1.0 * scale;
-    // Each line overhangs the grid by a random amount, so no two ruled
-    // lines end at the same distance past the corners.
-    const overhang = () => (2 + rnd() * 7) * scale;
-    const weight = gridWidth * (0.96 + rnd() * 0.08);
-    drawPencilLine(ctx, left + jitter(), top + side * p + jitter(),
-      left + side + jitter(), top + side * p + jitter(), rnd, {
+    const overL = (1 + rnd() * 7) * scale;
+    const overR = (1 + rnd() * 7) * scale;
+    const overT = (1 + rnd() * 7) * scale;
+    const overB = (1 + rnd() * 7) * scale;
+    const weight = gridWidth * (0.97 + rnd() * 0.06);
+    const y1 = top + side * p + tilt();
+    const y2 = top + side * p + tilt();
+    drawPencilLine(ctx,
+      left - overL + edgeJitter(), y1,
+      left + side + overR + edgeJitter(), y2, rnd, {
         scale, ink: style.ink, width: weight,
-        wobble: 0.38 * scale, alpha: 0.94 + rnd() * 0.06,
-        extend: overhang()
+        wobble: 0.34 * scale, alpha: 0.97, extend: 0
       });
-    drawPencilLine(ctx, left + side * p + jitter(), top + jitter(),
-      left + side * p + jitter(), top + side + jitter(), rnd, {
+    const x1 = left + side * p + tilt();
+    const x2 = left + side * p + tilt();
+    drawPencilLine(ctx,
+      x1, top - overT + edgeJitter(),
+      x2, top + side + overB + edgeJitter(), rnd, {
         scale, ink: style.ink, width: weight,
-        wobble: 0.38 * scale, alpha: 0.94 + rnd() * 0.06,
-        extend: overhang()
+        wobble: 0.34 * scale, alpha: 0.97, extend: 0
       });
   }
 
@@ -280,7 +282,6 @@ export function renderMagicSquare(tpl, total, opts = {}) {
       }
     }
   }
-  ctx.restore();
   return canvas;
 }
 
@@ -289,53 +290,107 @@ export function renderMagicSquare(tpl, total, opts = {}) {
 /**
  * One thick, smooth, hand-drawn clock circle.
  *
- * The ring is nearly a circle — a tiny ellipse/tilt and a sub-dot radius
- * drift — and it is drawn in one pass at the same weight as the digits.
- * An earlier version wobbled by several printed dots and went round twice in
- * a lighter pass, which binarised as a thin, squiggly double line.  Four
- * shape profiles keep successive prints from looking identical.
+ * A real hand-drawn circle is never a compass circle: it is a little
+ * elliptical, drifts in radius, and the pen usually carries on past the
+ * starting point, leaving a short stroke that crosses the ring.  The shape
+ * table below makes each print visibly different while keeping the contour
+ * clean enough to binarise without a squiggly, pixelated edge.
  */
 function drawHandCircle(ctx, cx, cy, radius, rnd, scale, ink, width) {
   const shapes = [
-    { rx: 1.000, ry: 1.000, tilt: -0.008, over: 5, flat: 0.000 },
-    { rx: 1.018, ry: 0.988, tilt: 0.014, over: 10, flat: 0.004 },
-    { rx: 0.988, ry: 1.016, tilt: -0.016, over: 3, flat: 0.000 },
-    { rx: 1.008, ry: 0.994, tilt: 0.006, over: 7, flat: 0.006 }
+    { rx: 1.014, ry: 0.982, tilt: -0.020, over: 9,  flat: 0.012, cross: 1.0 },
+    { rx: 0.986, ry: 1.021, tilt: 0.028,  over: 17, flat: 0.006, cross: 1.7 },
+    { rx: 1.006, ry: 0.994, tilt: -0.010, over: 6,  flat: 0.000, cross: 0.8 },
+    { rx: 1.024, ry: 0.978, tilt: 0.015,  over: 14, flat: 0.015, cross: 1.3 }
   ];
   const shape = shapes[(rnd() * shapes.length) | 0];
-  const steps = 260;
-  const start = -90 + (rnd() - 0.5) * 4;
+  const steps = 300;
+  const start = -90 + (rnd() - 0.5) * 6;
   const sweep = 360 + shape.over;
   const phase = rnd() * Math.PI * 2;
-  const wobbleAmp = 0.0035 + rnd() * 0.0030;
+  // 0.8–1.6 % radius drift: clearly hand-drawn, still reads as a circle.
+  const wobbleAmp = 0.008 + rnd() * 0.008;
+  const flatDir = rnd() * Math.PI * 2;
   const ct = Math.cos(shape.tilt);
   const st = Math.sin(shape.tilt);
+
+  const ring = (angle, extra = 0) => {
+    const a = (angle * Math.PI) / 180;
+    let rr = radius * (1 +
+      Math.sin(a * 2 + phase) * wobbleAmp +
+      Math.sin(a * 3 + phase * 1.7) * wobbleAmp * 0.45) + extra;
+    // A gentle flat spot on one side; the eye still reads a circle.
+    rr -= shape.flat * Math.max(0, Math.cos(a - flatDir)) ** 2 * radius;
+    let x = Math.cos(a) * rr * shape.rx;
+    let y = Math.sin(a) * rr * shape.ry;
+    return [cx + x * ct - y * st, cy + x * st + y * ct];
+  };
 
   ctx.save();
   ctx.strokeStyle = ink;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   ctx.lineWidth = width;
-  ctx.globalAlpha = 0.97;
+  ctx.globalAlpha = 0.98;
+
+  // Main ring.  A faint outward spiral puts the finishing end just outside
+  // the starting point instead of on top of it.
   ctx.beginPath();
   for (let i = 0; i <= steps; i++) {
     const t = i / steps;
-    const a = ((start + sweep * t) * Math.PI) / 180;
-    const rr = radius * (1 +
-      Math.sin(a * 2 + phase) * wobbleAmp +
-      Math.sin(a * 5 + phase * 1.7) * wobbleAmp * 0.35 +
-      (rnd() - 0.5) * 0.0020);
-    // A barely-there flat spot on one variant; the eye still reads a circle.
-    const flat = shape.flat * Math.max(0, Math.cos(a - phase)) * radius;
-    let x = Math.cos(a) * (rr - flat) * shape.rx;
-    let y = Math.sin(a) * (rr - flat) * shape.ry;
-    const rx = x * ct - y * st;
-    const ry = x * st + y * ct;
-    x = cx + rx;
-    y = cy + ry;
-    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    const angle = start + sweep * t;
+    const p = ring(angle, radius * 0.004 * t);
+    if (i === 0) ctx.moveTo(p[0], p[1]); else ctx.lineTo(p[0], p[1]);
   }
   ctx.stroke();
+
+  // The finishing stroke, crossing the ring where the pen met the paper.
+  // It sweeps from just inside the ring to just outside it, at a random
+  // angle each print, which is the little overlap a real circle has.
+  const crossStart = start - 5 + rnd() * 5;
+  const crossSpan = 9 + rnd() * 12;
+  const crossOffset = (rnd() < 0.5 ? -1 : 1) * (1.1 + rnd() * 2.2) * scale;
+  ctx.beginPath();
+  const crossSteps = 22;
+  for (let i = 0; i <= crossSteps; i++) {
+    const u = i / crossSteps;
+    const angle = crossStart + crossSpan * u;
+    const p = ring(angle, crossOffset * (2 * u - 1));
+    if (i === 0) ctx.moveTo(p[0], p[1]); else ctx.lineTo(p[0], p[1]);
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
+/**
+ * A small, irregular pen blob for the clock centre.  Several offset lobes of
+ * different radius are filled as one shape, so it reads as ink that pooled
+ * where the hands meet rather than a drawn dot.
+ */
+function drawCentreInk(ctx, cx, cy, size, rnd, ink) {
+  const lobes = 4 + ((rnd() * 3) | 0);
+  const rot = rnd() * Math.PI * 2;
+  ctx.save();
+  ctx.fillStyle = ink;
+  for (let l = 0; l < lobes; l++) {
+    const a = rot + (l / lobes) * Math.PI * 2 + (rnd() - 0.5) * 0.5;
+    const d = size * (0.08 + rnd() * 0.30);
+    const r = size * (0.45 + rnd() * 0.55);
+    const ox = Math.cos(a) * d;
+    const oy = Math.sin(a) * d;
+    ctx.beginPath();
+    const n = 10;
+    const spin = rnd() * Math.PI * 2;
+    for (let i = 0; i <= n; i++) {
+      const q = spin + (i / n) * Math.PI * 2;
+      const rr = r * (0.74 + rnd() * 0.42);
+      const x = cx + ox + Math.cos(q) * rr;
+      const y = cy + oy + Math.sin(q) * rr * (0.82 + rnd() * 0.3);
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+    ctx.fill();
+  }
   ctx.restore();
 }
 
@@ -418,22 +473,23 @@ export function renderClock(tpl, hour, minute, opts = {}) {
 
   drawHandCircle(ctx, cx, cy, radius, rnd, scale, style.ink, circleWidth);
 
-  // Twelve ticks, each with a small angle and length drift, but drawn as a
-  // single smooth stroke (no per-point wobble) so they stay crisp.
+  // Twelve ticks.  Each one crosses the ring: it starts inside and ends a
+  // little outside, at a slightly different angle and length, so the marks
+  // look laid down by hand instead of stamped at exact clock positions.
   for (let i = 0; i < 12; i++) {
-    const jitter = (rnd() - 0.5) * 1.5;
+    const jitter = (rnd() - 0.5) * 2.0;
     const a = ((i * 30 - 90 + jitter) * Math.PI) / 180;
     const long = i % 3 === 0;
-    const len = (long ? 21 : 11) * scale + (rnd() - 0.5) * 3 * scale;
-    const inner = radius - len;
-    const outer = radius - (1.5 + rnd() * 2.5) * scale;
+    const len = (long ? 23 : 13) * scale * (0.72 + rnd() * 0.62);
+    const inner = radius - len * (0.62 + rnd() * 0.28);
+    const outer = radius + (0.6 + rnd() * 3.8) * scale;
     const mid = (inner + outer) / 2;
-    const tangent = (rnd() - 0.5) * 0.6 * scale;
+    const tangent = (rnd() - 0.5) * 1.1 * scale;
     ctx.save();
     ctx.strokeStyle = style.ink;
     ctx.lineCap = 'round';
-    ctx.globalAlpha = 0.96;
-    ctx.lineWidth = circleWidth * (long ? 1 : 0.82);
+    ctx.globalAlpha = 0.97;
+    ctx.lineWidth = circleWidth * (long ? 1.02 : 0.78 + rnd() * 0.16);
     ctx.beginPath();
     ctx.moveTo(cx + Math.cos(a) * inner, cy + Math.sin(a) * inner);
     ctx.quadraticCurveTo(
@@ -484,18 +540,8 @@ export function renderClock(tpl, hour, minute, opts = {}) {
   drawClockHand(ctx, cx, cy, m * 6 - 90,
     radius * 0.60, handWidth, h * 0.5 + m, style.ink, scale);
 
-  // Irregular ink blob at the centre, sized like the pen rather than a dot.
-  for (let i = 0; i < 3; i++) {
-    ctx.save();
-    ctx.fillStyle = style.ink;
-    ctx.globalAlpha = 0.92 - i * 0.20;
-    ctx.beginPath();
-    ctx.arc(cx + (rnd() - 0.5) * 2 * scale,
-      cy + (rnd() - 0.5) * 2 * scale,
-      handWidth * (0.9 + rnd() * 0.3), 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-  }
+  // Irregular ink pooled where the hands meet, not a perfect drawn dot.
+  drawCentreInk(ctx, cx, cy, handWidth * 1.25, rnd, style.ink);
   ctx.restore();
 
   return canvas;

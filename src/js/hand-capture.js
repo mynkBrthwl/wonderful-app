@@ -1,7 +1,7 @@
 /* ═══════════════════════════════════════════════════════════
    HANDWRITING RECORDER
 
-   Mounts the "teach Wonderful App your handwriting" flow into a
+   Mounts the "teach Wonderfool your handwriting" flow into a
    container element.
 
      mountHandCapture(root, { existing, onDone, onCancel })
@@ -12,7 +12,7 @@
    units, then appended as a variant of that character.
 
    Any character that is skipped keeps working: the renderer
-   falls back to the built-in Wonderful Hand for that glyph.
+   falls back to the built-in Wonderfool Hand for that glyph.
    ═══════════════════════════════════════════════════════════ */
 
 import {
@@ -123,9 +123,9 @@ export function mountHandCapture(root, { existing = null, onDone, onCancel, star
 
     root.append(h('div', { class: 'hand-intro' },
       h('div', { class: 'hand-intro-mark' }, '✍'),
-      h('h2', {}, existing ? 'Add more of your hand' : 'Teach Wonderful App your handwriting'),
+      h('h2', {}, existing ? 'Add more of your hand' : 'Teach Wonderfool your handwriting'),
       h('p', { class: 'hand-lead' },
-        'Write each character in the box. Wonderful App keeps your actual strokes and prints ' +
+        'Write each character in the box. Wonderfool keeps your actual strokes and prints ' +
         'every prediction in your own hand — with a new variation each time.'),
       h('div', { class: 'hand-field' },
         h('label', {}, 'Name'),
@@ -136,7 +136,7 @@ export function mountHandCapture(root, { existing = null, onDone, onCancel, star
       h('p', { class: 'hint' },
         existing
           ? 'Recorded glyphs are added as extra variants. Skipping a glyph leaves the existing version.'
-          : 'You can stop at any time. Any glyph you skip is written with the built-in Wonderful Hand.'),
+          : 'You can stop at any time. Any glyph you skip is written with the built-in Wonderfool Hand.'),
       h('div', { class: 'toolbar' },
         h('button', {
           class: 'pill-btn accent',
@@ -218,27 +218,43 @@ export function mountHandCapture(root, { existing = null, onDone, onCancel, star
 
     function inkStroke(pts) {
       if (!pts.length) return;
+      // Redraw the preview from a smoothed copy of the raw samples, using a
+      // quadratic path through the midpoints.  Per-segment lineTo strokes
+      // showed every capture tremor as a zigzag edge.
+      const sm = pts.length > 2
+        ? smoothStroke(pts.map(p => [p[0], p[1], p[2] ?? 0.5]), 2)
+        : pts;
       ctx.save();
       ctx.strokeStyle = INK;
+      ctx.fillStyle = INK;
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
-      if (pts.length === 1) {
-        ctx.fillStyle = INK;
+      if (sm.length === 1) {
+        const press = sm[0][2] ?? 0.5;
         ctx.beginPath();
-        ctx.arc(pts[0][0], pts[0][1], 1.6, 0, Math.PI * 2);
+        ctx.arc(sm[0][0], sm[0][1], (0.9 + press * 2.6) / 2, 0, Math.PI * 2);
         ctx.fill();
         ctx.restore();
         return;
       }
-      for (let i = 0; i < pts.length - 1; i++) {
-        const a = pts[i], b = pts[i + 1];
-        const press = (a[2] + b[2]) / 2;
-        ctx.lineWidth = 0.9 + press * 2.6;
-        ctx.beginPath();
-        ctx.moveTo(a[0], a[1]);
-        ctx.lineTo(b[0], b[1]);
-        ctx.stroke();
+      let press = 0;
+      for (const p of sm) press += p[2] ?? 0.5;
+      press /= sm.length;
+      ctx.lineWidth = 0.9 + press * 2.6;
+      ctx.beginPath();
+      ctx.moveTo(sm[0][0], sm[0][1]);
+      if (sm.length === 2) {
+        ctx.lineTo(sm[1][0], sm[1][1]);
+      } else {
+        for (let i = 1; i < sm.length - 1; i++) {
+          const a = sm[i];
+          const b = sm[i + 1];
+          ctx.quadraticCurveTo(a[0], a[1], (a[0] + b[0]) / 2, (a[1] + b[1]) / 2);
+        }
+        const last = sm[sm.length - 1];
+        ctx.lineTo(last[0], last[1]);
       }
+      ctx.stroke();
       ctx.restore();
     }
 
@@ -360,7 +376,7 @@ export function mountHandCapture(root, { existing = null, onDone, onCancel, star
         kept.push(stroke[stroke.length - 1]);
         return kept;
       };
-      const out = src.map(s => smoothStroke(decimate(s), 1).map(([x, y, p]) => [
+      const out = src.map(s => smoothStroke(decimate(s), 2).map(([x, y, p]) => [
         (x - minX) / XH,
         (y - BASE) / XH,
         p
@@ -474,7 +490,7 @@ export function mountHandCapture(root, { existing = null, onDone, onCancel, star
     const line1 = 'The quick brown fox';
     const line2 = 'jumps over 2 lazy dogs 0123';
     const maxW = canvas.width - 40;
-    const o = { hand, jitter: 0.35, slant: 0.14, pen: 0.1 };
+    const o = { hand, jitter: 0.16, slant: 0.14, pen: 0.12, smooth: 3 };
     // Both sample lines must fit on one line each, so measure without
     // wrapping here (fitHandSize may allow a smaller size by wrapping).
     const oneLine = (t) => {

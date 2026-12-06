@@ -1,4 +1,4 @@
-# Handwriting in Wonderful App
+# Handwriting in Wonderfool
 
 The app ships with a **preloaded personal alphabet** so the web build, the
 Android build and the iOS build all write in the recorded handwriting

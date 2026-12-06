@@ -10,7 +10,7 @@ const PORT = Number(process.env.PORT) || 8080;
 const HOST = process.env.HOST || '127.0.0.1';
 const ROOT = __dirname;
 
-console.log(`🔥 Starting Wonderful App dev server on http://localhost:${PORT}`);
+console.log(`🔥 Starting Wonderfool dev server on http://localhost:${PORT}`);
 
 const MIME_TYPES = {
   '.html': 'text/html',
@@ -45,7 +45,7 @@ function apiPage(value) {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Wonderful App API mock</title>
+<title>Wonderfool API mock</title>
 <style>
   :root { color-scheme: dark; --bg:#000; --card:#111113; --line:#26262c; --fg:#f4f4f6; --muted:#8a8a94; --gold:#c9a227; }
   * { box-sizing: border-box; }
@@ -77,8 +77,8 @@ function apiPage(value) {
 </head>
 <body>
 <main>
-  <h1>Wonderful App API mock</h1>
-  <p class="sub">Type a value below. In Wonderful App, open <strong>API Mode</strong> and use this endpoint to receive it.</p>
+  <h1>Wonderfool API mock</h1>
+  <p class="sub">Type a value below. In Wonderfool, open <strong>API Mode</strong> and use this endpoint to receive it.</p>
 
   <form method="get" action="/api">
     <label for="value">Value to send</label>
@@ -89,7 +89,7 @@ function apiPage(value) {
   </form>
 
   <div class="actions">
-    <a class="btn" href="${escHtml(appLink)}">Open in Wonderful App API Mode</a>
+    <a class="btn" href="${escHtml(appLink)}">Open in Wonderfool API Mode</a>
     ${v ? '<a class="btn ghost" href="/api">Clear</a>' : ''}
   </div>
 
@@ -220,7 +220,7 @@ const server = http.createServer((req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
-  console.log(`\n🚀 Wonderful App webapp running!`);
+  console.log(`\n🚀 Wonderfool webapp running!`);
   console.log(`📱 Main app: http://localhost:${PORT}/`);
   console.log(`🔍 Test routes (for screenshots):`);
   console.log(`   - Home: http://localhost:${PORT}/`);

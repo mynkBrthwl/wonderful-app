@@ -1,4 +1,4 @@
-# Wonderful App — Project Summary
+# Wonderfool — Project Summary
 
 ## What this is
 

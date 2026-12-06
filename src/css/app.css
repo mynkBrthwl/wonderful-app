@@ -1,5 +1,5 @@
 /* ═══════════════════════════════════════════════════════════
-   WONDERFUL APP — iOS web app
+   WONDERFOOL APP — iOS web app
    Design system:
    pure-black canvas, gold accent, iOS-native sheet chrome.
    ═══════════════════════════════════════════════════════════ */
@@ -647,6 +647,23 @@ input, textarea, select { font: inherit; color: inherit; }
 .modal-card input:focus, .modal-card textarea:focus { border-color: var(--gold-dim); }
 .modal-card select { background: var(--bg-2); color: var(--fg); }
 .modal-card select option { background: var(--bg-2); color: var(--fg); }
+
+/* Template editor: stack each label above its control so long paper names
+   cannot squeeze or overflow the modal row. */
+.form-block { margin-bottom: 14px; }
+.form-label {
+  margin-bottom: 6px;
+  font-size: 12px; letter-spacing: .055em; text-transform: uppercase;
+  color: var(--fg-3);
+}
+.form-hint { margin-top: 5px; font-size: 11.5px; line-height: 1.45; color: var(--fg-3); }
+.form-block input[type=text], .form-block input[type=url],
+.form-block input[type=number], .form-block textarea, .form-block select {
+  margin-bottom: 0;
+}
+.modal-card .row select, .modal-card .row input[type=number] {
+  width: auto; flex: 0 1 55%; min-width: 0; margin-bottom: 0;
+}
 .modal-actions { display: flex; gap: 10px; margin-top: 4px; }
 .modal-actions .pill-btn { flex: 1; text-align: center; }
 .modal-actions .pill-btn.accent { flex: 1; }

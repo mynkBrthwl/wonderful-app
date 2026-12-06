@@ -1,4 +1,4 @@
-# Wonderful App — Feature Guide
+# Wonderfool — Feature Guide
 
 This document explains how every feature in this app behaves and how to configure
 the API endpoint.
@@ -57,6 +57,12 @@ The switch on each row of the **Templates** screen is a visibility switch.
   active one automatically.
 * The setting is persisted in `localStorage` (`wonderfulapp.templates.v1`).
 
+The template editor stacks each label above its control so long paper names do
+not distort the modal. **Page length (dots)** overrides the selected paper's
+height while the 576-dot width stays fixed; leave it blank to use the paper
+default (Receipt 576×900, Folded ticket 576×420, Note 576×360, Slip 576×240,
+Image 576×800, Drawing 576×560).
+
 This matches the intent of the native Templates screen. The native app also uses
 the switch to control which templates participate in playlist/automation flows;
 the web build does not yet implement playlist auto-advance.
@@ -106,15 +112,17 @@ drawing plus a small margin.
   square whose rows, columns and diagonals all sum to that total. The four
   adaptive cells use `total − 21` … `total − 18` in a fixed layout.
   **Shuffle** rotates/mirrors the square; Print uses the orientation shown.
-  Each grid line uses the same thick pen weight as the digits, stays nearly
-  straight (a slight slant and a small corner overhang), and every number is
-  drawn at one uniform size and weight. The "PREDICTION" caption is not
-  printed.
+  Each grid line uses the same thick pen weight as the digits, and every line
+  has its own slight slope and corner overhang, so the grid looks ruled by
+  hand rather than rotated as one rigid block. Every number is drawn at one
+  uniform size and weight. The "PREDICTION" caption is not printed.
 * **Clock** — enter a time (`9:30`, `0930` or `2130`), or tap **Use current
-  time**. The preview is a hand-sketched analog clock: one thick, smooth,
-  nearly-circular ring at the same weight as the digits, with a tiny overlap
-  and one of four hand-drawn shape profiles chosen per print. Ticks, 12/3/6/9
-  and hands use the same pen, plus an irregular ink blob in the middle.
+  time**. The preview is a hand-sketched analog clock: one thick, smooth ring
+  at the same weight as the digits, with a slight ellipse/radius drift and a
+  short finishing stroke that crosses the starting point. One of four
+  hand-drawn shape profiles is chosen per print. Hour ticks cross the ring and
+  vary in length; 12/3/6/9 and the hands use the same pen, and the centre is
+  an irregular pooled-ink blob.
 
 Both modes show a live preview and print from the **Print** button at the
 top-right. They are always drawn in the active handwriting style, even if
@@ -241,7 +249,7 @@ curl 'http://localhost:8080/api'
 Open **`http://localhost:8080/api` in a browser** to get an input form: type a
 value, press **Send value**, then copy the endpoint URL it shows. Browsers get the
 form; API Mode (`Accept: application/json`) gets JSON. The form's **Open in
-Wonderful App API Mode** button opens the app with that value already loaded.
+Wonderfool API Mode** button opens the app with that value already loaded.
 
 Open API Mode, leave the default endpoint, then run the first `curl` in another
 terminal. The app picks up `HELLO` on the next poll.
@@ -350,11 +358,12 @@ Then set `https://your-domain.example/wonderful-api` in Settings → API endpoin
   hand settings), with a coarse image signature fallback for freehand/photo
   prints.  A deliberately different prediction still prints immediately.
 * Previews render at 2× and printed pages at 3×, then an exact area-average
-  filter downsamples to the head width. An unsharp pass restores edge contrast
-  before gamma/contrast correction. Line art (text, handwriting, magic square,
-  clock) binarises through a hard threshold — solid strokes, no dot fringe at
-  304 dpi — while photos keep serpentine Floyd–Steinberg dithering
-  (Settings → Print shading, default Auto).
+  filter downsamples to the head width. A small binomial softening pass at the
+  print resolution rounds diagonal stair-steps before the hard threshold; line
+  art (text, handwriting, magic square, clock) therefore prints as solid,
+  smooth strokes with no dot fringe at 304 dpi, while photos keep serpentine
+  Floyd–Steinberg dithering (Settings → Print shading, default Auto). The Draw
+  pad also paints at 3× and is downsampled on print.
 
 **Native-only in this area:** multiple simultaneous printers with per-printer
 template assignment, and per-template paper-feed/flip-print options. The web
@@ -370,8 +379,12 @@ build exposes print width, protocol, darkness and auto-shutdown.
   up to three variants per glyph.
 * Skipped glyphs fall back to the built-in alphabet.
 * Hands can be renamed, deleted, exported to `.hand.json` and imported.
-* Settings: Handwritten on/off, style, Neatness, Slant, Pen, Weight (stroke
-  thickness multiplier), Smoothing (0–4 Chaikin passes) and Size.
+  **Manage hands** can delete a recorded hand, or reset the bundled hand and
+  drop the glyphs recorded on this device.
+* Settings: Handwritten on/off, style, four pen-thickness presets (matching
+  Draw mode), Text height and Smoothness (2–4 Chaikin passes).
+* Recording previews and saved strokes use the same midpoint-quadratic
+  smoothing as the printed hand, so capture has no zigzag edges.
 * Every render chooses a fresh variant, slant, jitter and baseline drift, so no two
   prints are identical.
 

@@ -1,8 +1,8 @@
-# Accessing Wonderful App Handwriting Recorder
+# Accessing Wonderfool Handwriting Recorder
 
 ## 🚀 Server is Running!
 
-The Wonderful App development server is currently running on:
+The Wonderfool development server is currently running on:
 
 **📍 URL: http://localhost:8080**
 

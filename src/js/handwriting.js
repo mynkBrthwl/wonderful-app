@@ -31,7 +31,7 @@ export { BUILTIN_CHARS, BUILTIN_CHAR_LIST, CHAR_SETS, SPACE_ADV, PRELOADED_HAND 
 
 export const BUILTIN_HAND = {
   id: 'builtin',
-  name: 'Wonderful Hand',
+  name: 'Wonderfool Hand',
   builtin: true,
   chars: BUILTIN_CHARS,
   spaceAdv: SPACE_ADV
@@ -135,9 +135,17 @@ export function saveHand(hand) {
   return hand;
 }
 
+/** True when a hand has been saved on this device (as opposed to the bundle). */
+export function hasStoredHand(id) {
+  return readState().hands.some(h => h.id === id);
+}
+
 export function deleteHand(id) {
-  if (id === 'builtin' || id === PRELOADED_HAND?.id) return false;
   const st = readState();
+  // The built-in hand and the untouched bundled hand cannot be deleted.
+  // A stored copy of the bundled hand can: deleting it just restores the
+  // pristine bundled alphabet and drops the glyphs recorded on this device.
+  if (id === 'builtin' || !hasStoredHand(id)) return false;
   writeState({
     hands: st.hands.filter(h => h.id !== id),
     activeId: st.activeId === id ? DEFAULT_HAND_ID : st.activeId

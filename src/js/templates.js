@@ -128,8 +128,14 @@ function paperTexture(ctx, w, h, seed = CRUMPLE_SEED + 7) {
 export function renderTemplate(tpl, values = [], opts = {}) {
   const paper = PAPER[tpl.paper] || PAPER.receipt;
   const scale = opts.scale ?? 1;
+  // A template may override the paper length while the 576-dot width stays
+  // fixed, so a receipt can be cut to the exact length the user wants.
+  const overrideH = Number(tpl.pageLength);
+  const paperH = Number.isFinite(overrideH) && overrideH > 0
+    ? Math.max(80, Math.min(4000, Math.round(overrideH)))
+    : paper.h;
   const W = paper.w * scale;
-  const H = paper.h * scale;
+  const H = paperH * scale;
 
   const canvas = document.createElement('canvas');
   canvas.width = W; canvas.height = H;

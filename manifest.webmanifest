@@ -1,6 +1,6 @@
 {
-  "name": "Wonderful App",
-  "short_name": "Wonderful App",
+  "name": "Wonderfool",
+  "short_name": "Wonderfool",
   "description": "A wonderful app for creative predictions and printing",
   "start_url": "./index.html",
   "scope": "./",

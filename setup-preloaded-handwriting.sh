@@ -1,6 +1,6 @@
 #!/bin/bash
 
-# Setup script for preloaded handwriting in Wonderful App iOS build
+# Setup script for preloaded handwriting in Wonderfool iOS build
 
 echo "🎯 Setting up preloaded handwriting for iOS build"
 echo "================================================="

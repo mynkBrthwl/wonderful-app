@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 
-// Script to help extract handwriting data from Wonderful App
+// Script to help extract handwriting data from Wonderfool
 const fs = require('fs');
 const path = require('path');
 const { exec } = require('child_process');
 
-console.log('🔍 Extracting handwriting data from Wonderful App...\n');
+console.log('🔍 Extracting handwriting data from Wonderfool...\n');
 
 // Method 1: Check if we can access localStorage via browser automation
 console.log('📋 Method 1: Browser automation approach');

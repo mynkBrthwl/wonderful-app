@@ -333,15 +333,28 @@ export function packRasterDithered(img, opts = {}) {
 export function packRasterCrisp(img, opts = {}) {
   const gray = toGrayscale(img);
   const buf = toneMap(gray, img.width, img.height, opts);
-  // 0.45 rather than 0.5: at 304 dpi a 50 % edge pixel is the difference
+  // 0.42 rather than 0.5: at 304 dpi a 50 % edge pixel is the difference
   // between a solid 2-dot stroke and a broken one.  The slight ink bias
   // keeps handwriting weight without fattening the paper.
-  const threshold = opts.threshold ?? 0.45;
+  const threshold = opts.threshold ?? 0.42;
   // A whisper of threshold noise keeps a long straight edge from looking
   // machine-perfect on thermal paper.  It used to be 4 %, which at 304 dpi
-  // broke a thin diagonal into a visibly ragged, pixelated edge; 1.2 %
-  // still varies the dot boundary without chewing through smooth strokes.
-  const edgeNoise = opts.edgeNoise ?? 0.012;
+  // broke a thin diagonal into a visibly ragged, pixelated edge.
+  const edgeNoise = opts.edgeNoise ?? 0.006;
+  // Before the hard threshold, blend the print-resolution edge with a tiny
+  // 3×3 binomial blur.  The supersampled render is already box-filtered, but
+  // this final sub-dot softening rounds the corners where a diagonal crosses
+  // the dot grid — the difference between a staircase and a pen line.
+  const soften = Math.max(0, Math.min(1, opts.soften ?? 0.5));
+  let field = buf;
+  if (soften > 0) {
+    const blurred = blur3(buf, img.width, img.height);
+    field = new Float32Array(buf.length);
+    const keep = 1 - soften;
+    for (let i = 0; i < buf.length; i++) {
+      field[i] = buf[i] * keep + blurred[i] * soften;
+    }
+  }
   const width = img.width;
   const mask = new Uint8Array(buf.length);
   for (let i = 0; i < buf.length; i++) {
@@ -354,9 +367,33 @@ export function packRasterCrisp(img, opts = {}) {
       h ^= h >>> 13;
       n = (((h >>> 0) / 4294967296) - 0.5) * edgeNoise;
     }
-    mask[i] = buf[i] + n < threshold ? 1 : 0;
+    mask[i] = field[i] + n < threshold ? 1 : 0;
   }
   return packMask(mask, img.width, img.height);
+}
+
+/** 3×3 binomial blur over a 0..1 field. */
+function blur3(src, width, height) {
+  const tmp = new Float32Array(src.length);
+  const out = new Float32Array(src.length);
+  for (let y = 0; y < height; y++) {
+    const row = y * width;
+    for (let x = 0; x < width; x++) {
+      const i = row + x;
+      const l = x > 0 ? src[i - 1] : src[i];
+      const r = x + 1 < width ? src[i + 1] : src[i];
+      tmp[i] = (l + 2 * src[i] + r) * 0.25;
+    }
+  }
+  for (let y = 0; y < height; y++) {
+    const row = y * width;
+    const up = y > 0 ? row - width : row;
+    const dn = y + 1 < height ? row + width : row;
+    for (let x = 0; x < width; x++) {
+      out[row + x] = (tmp[up + x] + 2 * tmp[row + x] + tmp[dn + x]) * 0.25;
+    }
+  }
+  return out;
 }
 
 function packMask(mask, width, height) {
@@ -681,6 +718,8 @@ export class PrinterService extends Emitter {
     this.printContrast = 1.2;
     this.printGamma = 1.12;
     this.printSharpen = 0.32;
+    /** 0..1 edge smoothing before the 1-bit threshold (crisp line art). */
+    this.printSoften = 0.5;
     /** Sent on every connect to restore the configured auto power-off. */
     this.autoShutMinutes = 0;
     this.remembered = readRemembered();
@@ -1477,6 +1516,7 @@ export class PrinterService extends Emitter {
       contrast: this.printContrast ?? 1.2,
       gamma: this.printGamma ?? 1.12,
       sharpen: this.printSharpen ?? 0.32,
+      soften: this.printSoften ?? 0.5,
       cut: this.cutPaper === true
     };
     // TSPL is a label language, not an ESC/POS raster, so it never travels

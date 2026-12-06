@@ -1,4 +1,4 @@
-# Wonderful App
+# Wonderfool
 
 A web-based app for creative predictions and printing.
 
@@ -31,7 +31,7 @@ wonderful-app/
 │   │   ├── printer.js # ESC/POS + TSPL, halftoning, BLE/SPP transport
 │   │   ├── templates.js # Template model and rendering
 │   │   ├── handwriting.js # Stroke engine, hand storage, layout
-│   │   ├── hand-alphabet.js # Built-in "Wonderful Hand" alphabet
+│   │   ├── hand-alphabet.js # Built-in "Wonderfool Hand" alphabet
 │   │   ├── hand-capture.js # Guided handwriting recorder
 │   │   ├── ble-capacitor.js # Web Bluetooth polyfill for the native build
 │   │   ├── speech.js  # Native speech recognition + Web Speech fallback
@@ -195,15 +195,17 @@ default **Auto**): text, handwriting and the reveal drawings binarise through
 a contrast/gamma tone map plus a hard threshold — solid black strokes with no
 dither speckle, which is what makes 304 dpi output look sharp — while photo
 prints keep serpentine Floyd–Steinberg dithering, because thresholding a photo
-plugs its mid-tones into black blobs. A deterministic ±1.2 % threshold wobble on
-the anti-aliased edge keeps the boundary from looking machine-perfect without
-breaking a thin diagonal into dots. The handwriting engine draws each stroke as
+plugs its mid-tones into black blobs. The crisp path softens the
+print-resolution edge by a fraction of a dot before the hard threshold, so a
+diagonal arrives as a smooth contour rather than a staircase, while interiors
+stay solid. The handwriting engine draws each stroke as
 one smooth variable-width outline rather than a chain of round-capped segments,
 so curves print as a continuous pen line instead of a zigzag. It also modulates
 width by recorded pressure and pen speed, adds a slight nib angle, start/end
-ink pooling and a low-frequency centre-line wander. The **Weight**, **Pen** and
-**Smoothing** sliders in Settings → Handwriting expose the stroke thickness,
-nib width and Chaikin smoothing passes.
+ink pooling and a low-frequency centre-line wander. Settings → Handwriting
+exposes four pen thicknesses, a text-height slider and a Smoothness control
+(2–4 Chaikin passes); the Draw pad paints at 3× and is downsampled, so freehand
+strokes print as smoothly as the template handwriting.
 
 ### Handwritten predictions
 
