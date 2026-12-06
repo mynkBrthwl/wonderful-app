@@ -82,34 +82,6 @@ function fontAdvance(ch, size) {
   return c.measureText(ch).width;
 }
 
-/**
- * Fills one glyph, optionally fattened by `extra` device pixels.
- *
- * Stroking the font outline (the obvious way to make a face bolder) leaves a
- * bumpy, zig-zag edge on a handwriting face once it is thresholded for the
- * thermal head: every concave vertex of the outline becomes a little spike.
- * Instead the weight is added with a soft gaussian underlay and a crisp fill
- * on top — the same smooth dilation iOS Notes uses — so the edge stays round
- * at any thickness.  Engines without canvas `filter` fall back to a round
- * outline stroke.
- */
-function fillGlyph(ctx, ch, extra) {
-  if (!(extra > 0.15)) { ctx.fillText(ch, 0, 0); return; }
-  if (typeof ctx.filter === 'string') {
-    ctx.save();
-    ctx.filter = `blur(${(extra * 0.55).toFixed(2)}px)`;
-    ctx.fillText(ch, 0, 0);
-    ctx.restore();
-    ctx.fillText(ch, 0, 0);
-    return;
-  }
-  ctx.fillText(ch, 0, 0);
-  ctx.lineWidth = extra;
-  ctx.lineJoin = 'round';
-  ctx.lineCap = 'round';
-  ctx.strokeText(ch, 0, 0);
-}
-
 export const BUILTIN_HAND = {
   id: 'builtin',
   name: 'Wonderfool Hand',
@@ -690,11 +662,17 @@ export function drawHandText(ctx, text, x, baselineY, opts = {}) {
         ctx.textAlign = 'left';
         ctx.textBaseline = 'alphabetic';
         ctx.translate(penX + dx, baseY + dy);
-        // Every pen preset thickens the face smoothly (see fillGlyph), so the
-        // lightest level is the bare fill and each step up is visibly heavier
-        // without a jagged outline.
+        // Every pen preset thickens the face with a matching round outline,
+        // so the lightest level is the bare fill and each step up is visibly
+        // heavier without turning into a different font.
         const extra = Math.max(0, ((opts.pen ?? 0.12) - 0.05)) * unit * 0.5;
-        fillGlyph(ctx, ch, extra);
+        ctx.fillText(ch, 0, 0);
+        if (extra > 0.15) {
+          ctx.lineWidth = extra;
+          ctx.lineJoin = 'round';
+          ctx.lineCap = 'round';
+          ctx.strokeText(ch, 0, 0);
+        }
         ctx.restore();
         penX += charWidth(ch, o) + (rand() - 0.5) * jitter * unit * 0.05;
         continue;

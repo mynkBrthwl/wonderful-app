@@ -735,7 +735,6 @@ export class PrinterService extends Emitter {
     this._gatt = null;
     this._device = null;
     this._writeChar = null;
-    this._batteryTimer = null;
     this._port = null;
     this._writer = null;
     this._reader = null;
@@ -1140,29 +1139,9 @@ export class PrinterService extends Emitter {
    * they are only sent after an explicit user action in Printer / Settings.
    */
   _afterConnect() {
-    // Read the battery on a known vendor printer so the status is current
-    // instead of blank, and keep polling while connected.  This is a read
-    // only — the auto power-off timer is deliberately NOT written here:
-    // writing it is what switched the printer off.  Both are gated on
-    // isVendorPrinter, because an unknown printer reads the 10 FF bytes as a
-    // shutdown.
-    if (this.isVendorPrinter) this._startBatteryPoll();
     this.emit('status', this.isVendorPrinter
       ? 'Connected — ready to print'
       : 'Connected — standard ESC/POS, vendor controls skipped');
-  }
-
-  /** Polls the vendor battery while connected so the UI shows a level. */
-  _startBatteryPoll() {
-    this._stopBatteryPoll();
-    this.queryBattery();
-    this._batteryTimer = setInterval(() => {
-      if (this.connected && this.isVendorPrinter) this.queryBattery();
-    }, 60000);
-  }
-
-  _stopBatteryPoll() {
-    if (this._batteryTimer) { clearInterval(this._batteryTimer); this._batteryTimer = null; }
   }
 
   /* ── Classic Bluetooth SPP (Android native, fast path) ── */
@@ -1206,7 +1185,6 @@ export class PrinterService extends Emitter {
     if (this._userDisconnect || this.transport !== 'spp') return;
     this.transport = null;
     this._sppAddress = null;
-    this._stopBatteryPoll();
     if (this._sppUnsub) for (const fn of this._sppUnsub) { try { fn(); } catch (_) {} }
     this._sppUnsub = null;
     this._queue.length = 0;
@@ -1635,7 +1613,6 @@ export class PrinterService extends Emitter {
     if (this._reconnectTimer) { clearTimeout(this._reconnectTimer); this._reconnectTimer = 0; }
     this._reconnectAttempts = 0;
     this._keepReading = false;
-    this._stopBatteryPoll();
     if (this.transport === 'spp') {
       try { await spp.disconnect(); } catch (_) {}
       if (this._sppUnsub) for (const fn of this._sppUnsub) { try { fn(); } catch (_) {} }
