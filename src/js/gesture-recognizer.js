@@ -97,7 +97,7 @@ function prepareGesture(strokes) {
   const clean = (strokes || [])
     .map(s => (Array.isArray(s) ? s : [])
       .filter(p => Array.isArray(p) && p.length >= 2 && Number.isFinite(+p[0]) && Number.isFinite(+p[1]))
-      .map(p => [+p[0], +p[1]]))
+      .map(p => [+p[0], +p[1], p[2] || Date.now()])) // Include timing information
     .filter(s => s.length);
 
   if (!clean.length) return null;
@@ -139,11 +139,43 @@ function prepareGesture(strokes) {
     endpoints.push(stroke[stroke.length - 1]);
   }
 
+  // Analyze timing information for better recognition
+  let totalTime = 0;
+  let pointCount = 0;
+  let lastTime = null;
+  const velocities = [];
+  
+  for (const stroke of clean) {
+    for (let i = 1; i < stroke.length; i++) {
+      const p1 = stroke[i-1];
+      const p2 = stroke[i];
+      const dx = p2[0] - p1[0];
+      const dy = p2[1] - p1[1];
+      const dt = (p2[2] - p1[2]) || 1; // Avoid division by zero
+      
+      if (dt > 0) {
+        const velocity = Math.sqrt(dx*dx + dy*dy) / dt;
+        velocities.push(velocity);
+        totalTime += dt;
+        pointCount++;
+      }
+      lastTime = p2[2];
+    }
+  }
+  
+  const avgVelocity = velocities.length > 0 ? 
+    velocities.reduce((sum, v) => sum + v, 0) / velocities.length : 0;
+  const velocityVariance = velocities.length > 0 ?
+    velocities.reduce((sum, v) => sum + Math.pow(v - avgVelocity, 2), 0) / velocities.length : 0;
+
   return {
     points,
     endpoints,
     aspect: box.h > 1e-6 ? box.w / box.h : box.w > 0 ? 99 : 1,
-    strokeCount: clean.length
+    strokeCount: clean.length,
+    avgVelocity,
+    velocityVariance,
+    totalTime
   };
 }
 
@@ -235,7 +267,9 @@ function buildTemplates() {
         const shift = (b.minX + b.maxX) / 2;
         raw = raw.map(stroke => stroke.map(([x, y]) => [x - shift, y]));
 
-        const prepared = prepareGesture(raw);
+        // Add synthetic timing data to templates (default values)
+        const rawWithTime = raw.map(stroke => stroke.map(([x, y]) => [x, y, 0]));
+        const prepared = prepareGesture(rawWithTime);
         if (prepared) templates.push({ char: ch, joining, ...prepared });
       }
     }
@@ -313,7 +347,24 @@ function scoreTemplate(input, template) {
     endPenalty = Math.min(0.08, missing * 0.20);
   }
 
-  return shape + aspectPenalty + strokePenalty + endPenalty;
+  // Timing-based penalties for better distinction between similar characters
+  let timingPenalty = 0;
+  
+  // Velocity analysis: fast writing tends to be more cursive, slow writing more precise
+  if (template.avgVelocity !== undefined && input.avgVelocity !== undefined) {
+    const velocityRatio = Math.max(input.avgVelocity, template.avgVelocity) / 
+                         Math.min(input.avgVelocity, template.avgVelocity);
+    timingPenalty += Math.min(0.03, Math.log(velocityRatio) * 0.01);
+  }
+
+  // Total writing time: quick taps vs deliberate drawing
+  if (template.totalTime !== undefined && input.totalTime !== undefined) {
+    const timeRatio = Math.max(input.totalTime, template.totalTime) / 
+                     Math.min(input.totalTime, template.totalTime);
+    timingPenalty += Math.min(0.02, Math.log(timeRatio) * 0.005);
+  }
+
+  return shape + aspectPenalty + strokePenalty + endPenalty + timingPenalty;
 }
 
 /* ── Special gestures ────────────────────────────────────── */
@@ -354,7 +405,7 @@ export function detectSpecialGesture(strokes, opts = {}) {
 /**
  * Recognises a drawn character.
  *
- * @param {Array<Array<[number,number]>>} strokes
+ * @param {Array<Array<[number,number,number]>>} strokes Array of strokes, each stroke is array of [x, y, timestamp]
  * @param {{minSwipe?:number}} [opts]
  * @returns {{char:string, score:number, confidence:number, runnerUp:string|null}|null}
  */

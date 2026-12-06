@@ -147,6 +147,7 @@ function loadSettings() {
     printerName: '',
     autoShutMin: 0,
     showLabels: false,
+    forceStandardPrinter: false,
     apiEndpoint: localApiEndpoint(),
     apiAutoPoll: true,
     apiPollSeconds: 5,
@@ -682,6 +683,19 @@ function buildSettings() {
       h('div', { class: 'hint', style: 'margin:2px 0 0' },
         'Leave on Auto. Change only if the printer powers off or prints nothing.')),
     h('div', { class: 'val' }, (framingNames[s.jobFraming] || framingNames.auto).split(' — ')[0])
+  );
+
+  const vendorOverrideRow = h('div', { class: 'set-row tappable', onclick: () => {
+    s.forceStandardPrinter = !s.forceStandardPrinter;
+    printer.isVendorPrinter = !s.forceStandardPrinter && isVendorCommandPrinter(printer.deviceName);
+    persistSettings();
+    buildSettings();
+  } },
+    h('div', { class: 'grow' },
+      h('div', { class: 'name' }, 'Force standard printer'),
+      h('div', { class: 'hint', style: 'margin:2px 0 0' },
+        'Treat printer as standard ESC/POS even if detected as vendor. Fixes power-off issues.')),
+    h('div', { class: 'val' }, s.forceStandardPrinter ? 'Yes' : 'No')
   );
 
   const shadingNames = {
@@ -1621,10 +1635,19 @@ function boot() {
   printer.printShading = state.settings.printShading || 'auto';
   printer.cutPaper = state.settings.cutPaper === true;
   printer.autoShutMinutes = state.settings.autoShutMin;
+  
+  // Apply vendor printer override
+  if (state.settings.forceStandardPrinter && printer.deviceName) {
+    printer.isVendorPrinter = false;
+  }
 
   // One listener for the whole app, so printer state is refreshed once.
   printer.on((ev, payload) => {
     if (ev === 'state') {
+      // Apply vendor printer override on state changes
+      if (state.settings.forceStandardPrinter && printer.deviceName) {
+        printer.isVendorPrinter = false;
+      }
       refreshPrinterStatus();
       refreshPrinterList();
       refreshHomePrinter();

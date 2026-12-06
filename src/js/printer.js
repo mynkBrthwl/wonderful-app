@@ -887,6 +887,7 @@ export class PrinterService extends Emitter {
   _watchDisconnect(device) {
     this._disconnectHandler = () => {
       if (this._device !== device) return;
+      const wasPrinting = this._pumping;
       this._gatt = null;
       this._writeChar = null;
       this._queue.length = 0;
@@ -896,6 +897,15 @@ export class PrinterService extends Emitter {
       // A drop mid-transfer means the link could not keep up: slow down.
       if (this._pumping) this._degradePacing();
       this._setState('disconnected', 'Printer disconnected');
+      
+      // If the printer disconnected during printing and was identified as a vendor printer,
+      // it might be incorrectly identified. Automatically fall back to standard ESC/POS mode
+      // to prevent the printer from powering off on the next connection.
+      if (wasPrinting && this.isVendorPrinter && this.jobFraming === 'auto') {
+        this.jobFraming = 'standard';
+        this.emit('status', 'Reconnecting — switched to standard ESC/POS (printer powered off)');
+      }
+      
       // iOS drops the link during long writes; reconnect quietly instead of
       // making the user scan again.
       if (this.autoReconnect && !this._userDisconnect) this._scheduleReconnect();
@@ -958,11 +968,12 @@ export class PrinterService extends Emitter {
     // service is being set up is interpreted correctly.
     //
     // The proprietary 10 FF control commands are sent ONLY when the name
-    // identifies one of the reference printer families.  The ff00 service
+    // identifies one of极 printer families.  The ff00 service
     // UUID is deliberately NOT enough: many unrelated printers reuse it,
     // and the 10 FF bytes are read by those as a shutdown command — the
     // printer turns itself off the moment it is connected.
     this.isVendorPrinter = isVendorCommandPrinter(this.deviceName);
+    console.debug('Printer detected:', this.deviceName, 'Vendor:', this.isVendorPrinter);
     try {
       const server = await device.gatt.connect();
       this._gatt = server;
@@ -1155,9 +1166,13 @@ export class PrinterService extends Emitter {
   /** Polls the vendor battery while connected so the UI shows a level. */
   _startBatteryPoll() {
     this._stopBatteryPoll();
+    console.debug('Starting battery polling');
     this.queryBattery();
     this._batteryTimer = setInterval(() => {
-      if (this.connected && this.isVendorPrinter) this.queryBattery();
+      if (this.connected && this.isVendorPrinter) {
+        console.debug('Battery poll interval');
+        this.queryBattery();
+      }
     }, 60000);
   }
 
@@ -1309,10 +1324,15 @@ export class PrinterService extends Emitter {
     if (first === 0x02 && len >= 2) {
       const pct = data.getUint8 ? data.getUint8(1) : (data[1] & 0xFF);
       if (pct <= 100) {
+        console.debug('Battery level received:', pct + '%');
         this.batteryPercent = pct;
         this.emit('battery', pct);
         this.emit('state', this.snapshot());
+      } else {
+        console.debug('Invalid battery percentage:', pct);
       }
+    } else if (first !== 0xAA) {
+      console.debug('Unknown response:', first.toString(16).padStart(2, '0'));
     }
   }
 
@@ -1616,7 +1636,11 @@ export class PrinterService extends Emitter {
    * speak the `10 FF` protocol.  Writing them to an unknown printer can
    * switch it off, so the app never sends them speculatively.
    */
-  queryBattery() { if (!this.isVendorPrinter) return false; return this.send(batteryQuery()); }
+  queryBattery() { 
+    if (!this.isVendorPrinter) return false; 
+    console.debug('Querying battery level');
+    return this.send(batteryQuery()); 
+  }
   setShutTime(minutes) {
     if (!this.isVendorPrinter) return false;
     const m = Math.max(0, Math.min(255, Math.round(Number(minutes) || 0)));
