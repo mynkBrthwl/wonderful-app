@@ -288,8 +288,9 @@ export function smoothStroke(pts, amount = 2) {
 
   // Weighted moving average.  The radius grows with the slider, but the
   // endpoints stay anchored so the stroke still starts and ends where the
-  // pen did.
-  const radius = Math.max(1, Math.round(a * 1.35));
+  // pen did.  A slightly wider window than before removes the high-frequency
+  // tremor that binarised into zigzag edges at 304 dpi.
+  const radius = Math.max(1, Math.round(a * 1.8));
   const averaged = src.map((q, i) => {
     if (i === 0 || i === src.length - 1) return q;
     let sx = 0, sy = 0, sp = 0, total = 0;
@@ -339,47 +340,50 @@ function strokeInk(ctx, pts, style) {
   const medianGap = sorted.length ? Math.max(0.001, sorted[sorted.length >> 1]) : 1;
 
   // Width profile: pressure, pen speed, a low-frequency wobble and a very
-  // slight nib asymmetry.  Tapering the very start/end keeps the stroke
-  // from ending in a stamped dot; a small start pool mimics the ink that
-  // gathers the instant the nib touches the paper.
-  const nib = Math.max(0, Math.min(1, style.nib ?? 0.22));
+  // slight nib asymmetry.  The variation is deliberately gentler than a
+  // real pencil: at 304 dpi a line that pinches to 55 % binarises into a
+  // broken, zigzag edge, which is exactly the "pixelated" look we are
+  // avoiding.  A minimum width also stops the nib from vanishing between
+  // samples.
+  const nib = Math.max(0, Math.min(1, style.nib ?? 0.14));
   const nibAngle = style.nibAngle ?? -0.55;
   const widths = sm.map((q, i) => {
     const t = n > 1 ? i / (n - 1) : 0.5;
-    const taper = Math.min(1, Math.min(t, 1 - t) / 0.16);
+    const taper = Math.min(1, Math.min(t, 1 - t) / 0.12);
     const press = q[2] ?? 0.5;
     const gap = gaps[Math.min(i, gaps.length - 1)] || medianGap;
     const speed = Math.max(0.45, Math.min(2.4, gap / medianGap));
-    const speedInk = 1.08 - 0.11 * (speed - 1);
-    const wobble = 0.97 + 0.05 * Math.sin(i * 0.19 + phase) +
-      (rand() - 0.5) * 0.035;
+    const speedInk = 1.04 - 0.06 * (speed - 1);
+    const wobble = 0.985 + 0.025 * Math.sin(i * 0.17 + phase) +
+      (rand() - 0.5) * 0.015;
     let angle = phase;
     if (n > 1) {
       const j = Math.min(i, Math.max(0, n - 2));
       angle = Math.atan2(sm[j + 1][1] - sm[j][1], sm[j + 1][0] - sm[j][0]);
     }
-    const nibWidth = (1 - nib * 0.18) + nib * 0.36 * Math.abs(Math.sin(angle - nibAngle));
-    const pool = 1 + 0.16 * Math.exp(-t / 0.045) + 0.08 * Math.exp(-(1 - t) / 0.035);
-    return pen * (0.55 + 0.9 * press) * (0.55 + 0.45 * taper) *
+    const nibWidth = (1 - nib * 0.12) + nib * 0.22 * Math.abs(Math.sin(angle - nibAngle));
+    const pool = 1 + 0.09 * Math.exp(-t / 0.045) + 0.05 * Math.exp(-(1 - t) / 0.035);
+    const w = pen * (0.80 + 0.42 * press) * (0.88 + 0.12 * taper) *
       wobble * speedInk * nibWidth * pool;
+    // Never let the rendered stroke collapse below 80 % of the chosen pen:
+    // that is what makes a thin diagonal break into dots.
+    return Math.max(pen * 0.8, w);
   });
 
   // A tiny, low-frequency centre-line wander.  Rendering perfectly straight
   // vector segments is the main reason synthetic handwriting reads as
   // "computer font"; real ink always has a little fibre drag.
+  const wanderAmp = Math.max(0.15, pen * 0.055);
   const wander = sm.map((q, i) =>
-    (rand() - 0.5) * Math.max(0.25, pen * 0.12) +
-    0.45 * Math.max(0.25, pen * 0.12) * Math.sin(i * 0.43 + phase * 3.1)
+    (rand() - 0.5) * wanderAmp +
+    0.3 * wanderAmp * Math.sin(i * 0.43 + phase * 3.1)
   );
 
   ctx.save();
-  ctx.strokeStyle = style.ink;
+  ctx.fillStyle = style.ink;
   ctx.globalAlpha = style.alpha;
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
 
   if (n === 1) {
-    ctx.fillStyle = style.ink;
     ctx.beginPath();
     ctx.arc(sm[0][0], sm[0][1], Math.max(0.45, widths[0] * 0.5), 0, Math.PI * 2);
     ctx.fill();
@@ -387,21 +391,52 @@ function strokeInk(ctx, pts, style) {
     return;
   }
 
-  for (let i = 0; i < n - 1; i++) {
-    const dx = sm[i + 1][0] - sm[i][0];
-    const dy = sm[i + 1][1] - sm[i][1];
+  // Draw the stroke as one filled outline instead of a chain of separately
+  // stroked segments.  Per-segment strokes leave a round cap at every sample;
+  // where their widths differ, those caps turn the edge into a row of bumps,
+  // and the 1-bit print threshold renders that as a zigzag.  A single
+  // variable-width polygon has a continuous, smooth boundary.
+  const normals = sm.map((_, i) => {
+    const a = sm[Math.max(0, i - 1)];
+    const b = sm[Math.min(n - 1, i + 1)];
+    const dx = b[0] - a[0];
+    const dy = b[1] - a[1];
     const len = Math.hypot(dx, dy) || 1;
-    const nx = -dy / len;
-    const ny = dx / len;
-    // Offset each endpoint perpendicular to the segment.  The offset is
-    // continuous from point to point, so the line wanders rather than
-    // becoming jittery.
-    ctx.lineWidth = Math.max(0.45, (widths[i] + widths[i + 1]) * 0.5);
-    ctx.beginPath();
-    ctx.moveTo(sm[i][0] + nx * wander[i], sm[i][1] + ny * wander[i]);
-    ctx.lineTo(sm[i + 1][0] + nx * wander[i + 1], sm[i + 1][1] + ny * wander[i + 1]);
-    ctx.stroke();
+    return [-dy / len, dx / len];
+  });
+  const centers = sm.map((q, i) => [
+    q[0] + normals[i][0] * wander[i],
+    q[1] + normals[i][1] * wander[i]
+  ]);
+  const half = widths.map(w => Math.max(0.45, w * 0.5));
+  const left = centers.map((c, i) => [
+    c[0] + normals[i][0] * half[i], c[1] + normals[i][1] * half[i]
+  ]);
+  const right = centers.map((c, i) => [
+    c[0] - normals[i][0] * half[i], c[1] - normals[i][1] * half[i]
+  ]);
+
+  const capSteps = 8;
+  ctx.beginPath();
+  ctx.moveTo(left[0][0], left[0][1]);
+  for (let i = 1; i < n; i++) ctx.lineTo(left[i][0], left[i][1]);
+  // Round tip: left → forward → right.
+  const endAngle = Math.atan2(normals[n - 1][1], normals[n - 1][0]);
+  for (let k = 1; k <= capSteps; k++) {
+    const a = endAngle - (Math.PI * k) / capSteps;
+    ctx.lineTo(centers[n - 1][0] + Math.cos(a) * half[n - 1],
+      centers[n - 1][1] + Math.sin(a) * half[n - 1]);
   }
+  for (let i = n - 1; i >= 0; i--) ctx.lineTo(right[i][0], right[i][1]);
+  // Round start: right → backward → left.
+  const startAngle = Math.atan2(normals[0][1], normals[0][0]);
+  for (let k = 1; k <= capSteps; k++) {
+    const a = startAngle + Math.PI * (1 - k / capSteps);
+    ctx.lineTo(centers[0][0] + Math.cos(a) * half[0],
+      centers[0][1] + Math.sin(a) * half[0]);
+  }
+  ctx.closePath();
+  ctx.fill();
   ctx.restore();
 }
 
@@ -506,7 +541,9 @@ export function drawHandText(ctx, text, x, baselineY, opts = {}) {
 
   const jitter = Math.max(0, Math.min(1, opts.jitter ?? 0.35));
   const slant = opts.slant ?? 0.14;
-  const pen = Math.max(0.3, (opts.pen ?? 0.10) * size);
+  // A 10 % lift over the raw setting keeps a 304 dpi head from binarising
+  // the stroke into a dotted line; the Pen/Weight sliders still scale it.
+  const pen = Math.max(0.3, (opts.pen ?? 0.12) * size * 1.1);
   const ink = opts.ink || '#111111';
   const alpha = opts.opacity ?? 1;
   const lines = layoutHand(text, size, o);

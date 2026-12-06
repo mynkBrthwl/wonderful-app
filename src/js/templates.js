@@ -152,9 +152,9 @@ export function renderTemplate(tpl, values = [], opts = {}) {
     hand,
     jitter: handCfg.jitter ?? 0.35,
     slant: (handCfg.slant ?? 8) * Math.PI / 180,
-    pen: (handCfg.pen ?? 0.10) * (handCfg.weight ?? 1),
+    pen: (handCfg.pen ?? 0.12) * (handCfg.weight ?? 1),
     smooth: handCfg.smooth ?? 2,
-    nib: handCfg.nib ?? 0.22,
+    nib: handCfg.nib ?? 0.14,
     nibAngle: handCfg.nibAngle ?? -0.55,
     ink: opts.inkColor || '#111111'
   };

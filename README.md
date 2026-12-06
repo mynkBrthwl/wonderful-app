@@ -195,13 +195,15 @@ default **Auto**): text, handwriting and the reveal drawings binarise through
 a contrast/gamma tone map plus a hard threshold — solid black strokes with no
 dither speckle, which is what makes 304 dpi output look sharp — while photo
 prints keep serpentine Floyd–Steinberg dithering, because thresholding a photo
-plugs its mid-tones into black blobs. A deterministic ±4 % threshold wobble on
-the anti-aliased edge breaks the outline by a dot, so ink looks like it was
-laid on paper rather than stamped by a vector plotter. The handwriting engine
-also modulates width by recorded pressure and pen speed, adds a slight nib
-angle, start/end ink pooling and a low-frequency centre-line wander. The
-**Weight**, **Pen** and **Smoothing** sliders in Settings → Handwriting expose
-the stroke thickness, nib width and Chaikin smoothing passes.
+plugs its mid-tones into black blobs. A deterministic ±1.2 % threshold wobble on
+the anti-aliased edge keeps the boundary from looking machine-perfect without
+breaking a thin diagonal into dots. The handwriting engine draws each stroke as
+one smooth variable-width outline rather than a chain of round-capped segments,
+so curves print as a continuous pen line instead of a zigzag. It also modulates
+width by recorded pressure and pen speed, adds a slight nib angle, start/end
+ink pooling and a low-frequency centre-line wander. The **Weight**, **Pen** and
+**Smoothing** sliders in Settings → Handwriting expose the stroke thickness,
+nib width and Chaikin smoothing passes.
 
 ### Handwritten predictions
 
@@ -260,13 +262,15 @@ the active handwriting hand, show a live preview, and print from the top-right
 **Print** button.
 
 - **Magic Square** — enter a visible total of 27 or more. Every row, column and
-  diagonal sums to it. **Shuffle** rotates/mirrors the square. Grid lines are a
-  single pencil stroke the same width as the digits, overhanging the grid at the
-  corners; numbers vary in size and angle. No "PREDICTION" caption is printed.
+  diagonal sums to it. **Shuffle** rotates/mirrors the square. The grid is
+  ruled with the same thick pen weight as the numbers — nearly straight,
+  slightly slanted and overhanging the corners — and every number uses one
+  uniform size and weight. No "PREDICTION" caption is printed.
 - **Clock** — enter a visible time such as `9:30` or `2130`, or tap **Use
-  current time**. The analog clock has a single pencil circle the same width as
-  the digits, uneven ticks, handwritten 12/3/6/9, tapered bent hands and an
-  irregular centre.
+  current time**. The analog clock has one thick, smooth, near-circular ring at
+  the same weight as the digits; one of four slightly different hand-drawn
+  shapes is chosen per print, so two prints of the same time differ. Ticks,
+  handwritten 12/3/6/9 and hands use the same pen, with an irregular centre.
 
 Both can be hidden from Home under **Settings → Modes**.
 

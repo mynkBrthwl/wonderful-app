@@ -106,15 +106,15 @@ drawing plus a small margin.
   square whose rows, columns and diagonals all sum to that total. The four
   adaptive cells use `total − 21` … `total − 18` in a fixed layout.
   **Shuffle** rotates/mirrors the square; Print uses the orientation shown.
-  Each grid line is a single pencil stroke drawn at the same width as the
-  digits (pen width × digit size), overhanging the grid a little past the outer
-  corners so the ruled lines look hand-drawn. The "PREDICTION" caption is not
-  printed; the numbers get per-cell size and angle drift.
+  Each grid line uses the same thick pen weight as the digits, stays nearly
+  straight (a slight slant and a small corner overhang), and every number is
+  drawn at one uniform size and weight. The "PREDICTION" caption is not
+  printed.
 * **Clock** — enter a time (`9:30`, `0930` or `2130`), or tap **Use current
-  time**. The preview is a hand-sketched analog clock: a single pencil circle at
-  the same width as the digits, with a small gap/overlap, uneven ticks, 12/3/6/9
-  written at slightly different sizes and angles, tapered three-segment hands
-  with a tail behind the centre, and an irregular ink blob in the middle.
+  time**. The preview is a hand-sketched analog clock: one thick, smooth,
+  nearly-circular ring at the same weight as the digits, with a tiny overlap
+  and one of four hand-drawn shape profiles chosen per print. Ticks, 12/3/6/9
+  and hands use the same pen, plus an irregular ink blob in the middle.
 
 Both modes show a live preview and print from the **Print** button at the
 top-right. They are always drawn in the active handwriting style, even if

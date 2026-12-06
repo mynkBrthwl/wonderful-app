@@ -17,7 +17,7 @@
 
 import {
   CHAR_SETS, SPACE_ADV, newHandId, saveHand, setActiveHandId,
-  BUILTIN_CHARS, drawHandText, measureHand
+  BUILTIN_CHARS, drawHandText, measureHand, smoothStroke
 } from './handwriting.js';
 
 /* ── Capture box geometry (canvas px) ────────────────────── */
@@ -348,9 +348,10 @@ export function mountHandCapture(root, { existing = null, onDone, onCancel, star
       if (!all.length) return null;
       let minX = Infinity, maxX = -Infinity;
       for (const q of all) { if (q[0] < minX) minX = q[0]; if (q[0] > maxX) maxX = q[0]; }
-      // Decimate dense pointer streams; the renderer smooths with Chaikin
-      // anyway, and this keeps a full hand comfortably inside localStorage.
-      const MAX_POINTS = 120;
+      // Decimate dense pointer streams, then smooth the kept samples before
+      // saving.  Storing a clean stroke means a newly recorded glyph prints
+      // as smoothly as the bundled hand even at low Smoothing settings.
+      const MAX_POINTS = 90;
       const decimate = (stroke) => {
         if (stroke.length <= MAX_POINTS) return stroke;
         const step = stroke.length / MAX_POINTS;
@@ -359,7 +360,7 @@ export function mountHandCapture(root, { existing = null, onDone, onCancel, star
         kept.push(stroke[stroke.length - 1]);
         return kept;
       };
-      const out = src.map(s => decimate(s).map(([x, y, p]) => [
+      const out = src.map(s => smoothStroke(decimate(s), 1).map(([x, y, p]) => [
         (x - minX) / XH,
         (y - BASE) / XH,
         p

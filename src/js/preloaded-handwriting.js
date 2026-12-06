@@ -35,7 +35,38 @@ function decodeStroke(flat) {
   for (let i = 0; i + 2 < flat.length; i += 3) {
     pts.push([flat[i], flat[i + 1], flat[i + 2]]);
   }
-  return pts;
+  return smoothRecorded(pts);
+}
+
+/**
+ * Cleans the recorder's raw samples once, at load time.
+ *
+ * Finger/tablet capture carries a little high-frequency tremor on top of the
+ * intended stroke.  Rendering smooths it again, but pre-cleaning the table
+ * means even a single pass at low Smoothing settings produces a clean line
+ * instead of a dotted one at 304 dpi.
+ */
+function smoothRecorded(pts, passes = 2) {
+  if (pts.length < 3) return pts;
+  let src = pts;
+  for (let pass = 0; pass < passes; pass++) {
+    const out = src.map((q, i) => {
+      if (i === 0 || i === src.length - 1) return q;
+      let sx = 0, sy = 0, sp = 0, total = 0;
+      for (let k = -2; k <= 2; k++) {
+        const j = i + k;
+        if (j < 0 || j >= src.length) continue;
+        const w = 3 - Math.abs(k);
+        sx += src[j][0] * w;
+        sy += src[j][1] * w;
+        sp += src[j][2] * w;
+        total += w;
+      }
+      return total ? [sx / total, sy / total, sp / total] : q;
+    });
+    src = out;
+  }
+  return src;
 }
 
 function decodeVariant(v) {

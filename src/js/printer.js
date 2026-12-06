@@ -337,11 +337,11 @@ export function packRasterCrisp(img, opts = {}) {
   // between a solid 2-dot stroke and a broken one.  The slight ink bias
   // keeps handwriting weight without fattening the paper.
   const threshold = opts.threshold ?? 0.45;
-  // Real ink does not have a mathematically smooth edge.  At 304 dpi a
-  // ±4 % threshold wobble on the anti-aliased boundary makes the edge
-  // break and reform by a dot — the look of a fibre-tip pen on thermal
-  // paper — while solid interiors (0) and clean paper (1) are untouched.
-  const edgeNoise = opts.edgeNoise ?? 0.04;
+  // A whisper of threshold noise keeps a long straight edge from looking
+  // machine-perfect on thermal paper.  It used to be 4 %, which at 304 dpi
+  // broke a thin diagonal into a visibly ragged, pixelated edge; 1.2 %
+  // still varies the dot boundary without chewing through smooth strokes.
+  const edgeNoise = opts.edgeNoise ?? 0.012;
   const width = img.width;
   const mask = new Uint8Array(buf.length);
   for (let i = 0; i < buf.length; i++) {
@@ -678,9 +678,9 @@ export class PrinterService extends Emitter {
     this.jobFraming = 'auto';
     /** 'auto' | 'crisp' | 'dither' — see resolveShading(). */
     this.printShading = 'auto';
-    this.printContrast = 1.25;
-    this.printGamma = 1.15;
-    this.printSharpen = 0.55;
+    this.printContrast = 1.2;
+    this.printGamma = 1.12;
+    this.printSharpen = 0.32;
     /** Sent on every connect to restore the configured auto power-off. */
     this.autoShutMinutes = 0;
     this.remembered = readRemembered();
@@ -1474,9 +1474,9 @@ export class PrinterService extends Emitter {
     const halftone = {
       dither,
       crisp: !dither,
-      contrast: this.printContrast ?? 1.25,
-      gamma: this.printGamma ?? 1.15,
-      sharpen: this.printSharpen ?? 0.45,
+      contrast: this.printContrast ?? 1.2,
+      gamma: this.printGamma ?? 1.12,
+      sharpen: this.printSharpen ?? 0.32,
       cut: this.cutPaper === true
     };
     // TSPL is a label language, not an ESC/POS raster, so it never travels
