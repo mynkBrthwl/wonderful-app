@@ -222,7 +222,7 @@ export function mountHandCapture(root, { existing = null, onDone, onCancel, star
       // quadratic path through the midpoints.  Per-segment lineTo strokes
       // showed every capture tremor as a zigzag edge.
       const sm = pts.length > 2
-        ? smoothStroke(pts.map(p => [p[0], p[1], p[2] ?? 0.5]), 2)
+        ? smoothStroke(pts.map(p => [p[0], p[1], p[2] ?? 0.5]), 3)
         : pts;
       ctx.save();
       ctx.strokeStyle = INK;
@@ -376,7 +376,7 @@ export function mountHandCapture(root, { existing = null, onDone, onCancel, star
         kept.push(stroke[stroke.length - 1]);
         return kept;
       };
-      const out = src.map(s => smoothStroke(decimate(s), 2).map(([x, y, p]) => [
+      const out = src.map(s => smoothStroke(decimate(s), 3).map(([x, y, p]) => [
         (x - minX) / XH,
         (y - BASE) / XH,
         p

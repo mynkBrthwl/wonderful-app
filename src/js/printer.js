@@ -332,7 +332,15 @@ export function packRasterDithered(img, opts = {}) {
  */
 export function packRasterCrisp(img, opts = {}) {
   const gray = toGrayscale(img);
-  const buf = toneMap(gray, img.width, img.height, opts);
+  // Line art leaves the 3× render already box-filtered, so the only job left
+  // is a clean threshold.  An unsharp mask at head resolution adds an
+  // overshoot ring to every edge; after binarising, that ring is exactly the
+  // jagged/wavy edge seen on thin text and pencil lines.  Keep only a trace
+  // (or none) for the crisp path; photos on the dither path can still sharpen.
+  const buf = toneMap(gray, img.width, img.height, {
+    ...opts,
+    sharpen: Math.min(0.06, opts.sharpen ?? 0)
+  });
   // 0.42 rather than 0.5: at 304 dpi a 50 % edge pixel is the difference
   // between a solid 2-dot stroke and a broken one.  The slight ink bias
   // keeps handwriting weight without fattening the paper.

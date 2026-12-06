@@ -13,7 +13,7 @@ import { printer, PRINT_WIDTH_CHOICES, DEFAULT_PRINT_WIDTH, isCompactHeadPrinter
 import {
   listHands, getHand, getActiveHandId, setActiveHandId, deleteHand,
   hasStoredHand, renameHand, exportHand, importHand, handCoverage,
-  renderHandSample, DEFAULT_HAND_ID
+  renderHandSample, ensureHandwritingFont, DEFAULT_HAND_ID
 } from './handwriting.js';
 import { mountHandCapture } from './hand-capture.js';
 import { isSppAvailable, listBonded } from './spp-capacitor.js';
@@ -582,7 +582,7 @@ function buildSettings() {
 
   // Four thickness presets, like Draw mode.  Each is a pen size relative to
   // the glyph height; the dot shows the resulting printed weight.
-  const PEN_PRESETS = [6, 10, 14, 18];
+  const PEN_PRESETS = [6, 10, 14, 18, 24];
   const penBtns = PEN_PRESETS.map(v => h('button', {
     class: 'tool',
     'aria-label': `Handwriting thickness ${v}`,
@@ -620,7 +620,7 @@ function buildSettings() {
       recordRow,
       manageRow,
       thicknessRow,
-      handSlider('Text height', s.handScale, 60, 160, 'handScale'),
+      handSlider('Text height', s.handScale, 50, 240, 'handScale'),
       handSlider('Smoothness', s.handSmooth ?? 3, 2, 4, 'handSmooth')
     ),
     h('div', { class: 'hand-settings-preview' }, handSample),
@@ -1667,5 +1667,9 @@ window.addEventListener('beforeinstallprompt', (e) => {
   e.preventDefault();
   window.__installPrompt = e;
 });
+
+// The built-in Wonderfool Hand is the bundled Jr Hand face; fetch it before
+// the first handwriting preview so canvas measures real glyph widths.
+ensureHandwritingFont();
 
 boot();

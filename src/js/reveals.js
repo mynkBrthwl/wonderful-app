@@ -110,7 +110,7 @@ function handStyle(opts = {}) {
     nib: cfg.nib ?? 0.14,
     nibAngle: cfg.nibAngle ?? -0.55,
     ink: opts.inkColor || '#111111',
-    scale: Math.max(0.5, Math.min(1.6, cfg.scale ?? 1))
+    scale: Math.max(0.5, Math.min(3, cfg.scale ?? 1))
   };
 }
 
@@ -218,12 +218,17 @@ export function renderMagicSquare(tpl, total, opts = {}) {
     ? Math.max(1.4, digitSize * style.pen * 1.15)
     : Math.max(2, digitSize * 0.11);
 
-  // Hand-drawn 4×4 grid.  Every line gets its own tiny slope and its own
-  // overhang, so the horizontals do not all lean the same way and the
-  // verticals do not all lean the same way — the slightly-off, ruled-by-hand
-  // look — while each individual line stays straight and smooth.
+  // Hand-drawn 4×4 grid.  Every line gets its own 2–4° angle, its own
+  // overhang and a small offset, so the horizontals do not all lean the same
+  // way and the verticals do not all lean the same way — the slightly-off,
+  // ruled-by-hand look — while each individual line stays straight and
+  // smooth.  Tilting the whole block was not enough: a real hand rules each
+  // line separately.
   const rnd = mulberry32(0x51A7 + n * 31 + orientation * 7);
-  const tilt = () => (rnd() - 0.5) * 2.6 * scale;
+  const tilt = (len) => {
+    const deg = (2 + rnd() * 2) * (rnd() < 0.5 ? -1 : 1);
+    return Math.tan((deg * Math.PI) / 180) * len;
+  };
   const edgeJitter = () => (rnd() - 0.5) * 1.0 * scale;
   for (let i = 0; i <= 4; i++) {
     const p = i / 4;
@@ -232,22 +237,24 @@ export function renderMagicSquare(tpl, total, opts = {}) {
     const overT = (1 + rnd() * 7) * scale;
     const overB = (1 + rnd() * 7) * scale;
     const weight = gridWidth * (0.97 + rnd() * 0.06);
-    const y1 = top + side * p + tilt();
-    const y2 = top + side * p + tilt();
-    drawPencilLine(ctx,
-      left - overL + edgeJitter(), y1,
-      left + side + overR + edgeJitter(), y2, rnd, {
-        scale, ink: style.ink, width: weight,
-        wobble: 0.34 * scale, alpha: 0.97, extend: 0
-      });
-    const x1 = left + side * p + tilt();
-    const x2 = left + side * p + tilt();
-    drawPencilLine(ctx,
-      x1, top - overT + edgeJitter(),
-      x2, top + side + overB + edgeJitter(), rnd, {
-        scale, ink: style.ink, width: weight,
-        wobble: 0.34 * scale, alpha: 0.97, extend: 0
-      });
+
+    const xa = left - overL + edgeJitter();
+    const xb = left + side + overR + edgeJitter();
+    const yc = top + side * p + edgeJitter() * 0.3;
+    const dy = tilt(xb - xa);
+    drawPencilLine(ctx, xa, yc - dy / 2, xb, yc + dy / 2, rnd, {
+      scale, ink: style.ink, width: weight,
+      wobble: 0.34 * scale, alpha: 0.97, extend: 0
+    });
+
+    const ya = top - overT + edgeJitter();
+    const yb = top + side + overB + edgeJitter();
+    const xc = left + side * p + edgeJitter() * 0.3;
+    const dx = tilt(yb - ya);
+    drawPencilLine(ctx, xc - dx / 2, ya, xc + dx / 2, yb, rnd, {
+      scale, ink: style.ink, width: weight,
+      wobble: 0.34 * scale, alpha: 0.97, extend: 0
+    });
   }
 
   for (let r = 0; r < 4; r++) {

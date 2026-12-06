@@ -46,7 +46,7 @@ function decodeStroke(flat) {
  * means even a single pass at low Smoothing settings produces a clean line
  * instead of a dotted one at 304 dpi.
  */
-function smoothRecorded(pts, passes = 2) {
+function smoothRecorded(pts, passes = 3) {
   if (pts.length < 3) return pts;
   let src = pts;
   for (let pass = 0; pass < passes; pass++) {

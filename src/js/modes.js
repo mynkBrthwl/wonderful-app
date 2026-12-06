@@ -7,6 +7,7 @@
    ═══════════════════════════════════════════════════════════ */
 
 import { renderTemplate, randomLotto, PAPER } from './templates.js';
+import { smoothStroke } from './handwriting.js';
 import { printer } from './printer.js';
 import { recognizeGesture } from './gesture-recognizer.js';
 import { createRecognizer, hasSpeech, UNSUPPORTED_MESSAGE } from './speech.js';
@@ -305,7 +306,10 @@ function drawMode() {
     ctx2.lineCap = 'round';
     ctx2.lineJoin = 'round';
     ctx2.beginPath();
-    tracePath(s.points);
+    // Prefer the smoothed copy taken when the pen lifted.  Drawing the raw
+    // pointer samples while the finger is down is fine, but the finished
+    // stroke is re-filtered so tremor never reaches the printer.
+    tracePath(s.smooth || s.points);
     ctx2.stroke();
     ctx2.globalAlpha = 1;
   };
@@ -348,17 +352,25 @@ function drawMode() {
     for (const ev of events) {
       const p = pos(ev);
       const last = active.points[active.points.length - 1];
-      // Ignore sub-dot noise, then ease toward the new sample.  This keeps
-      // the pen line calm instead of following every finger tremor.
-      if (Math.hypot(p.x - last.x, p.y - last.y) < 2.2) continue;
-      active.points.push({
-        x: last.x + (p.x - last.x) * 0.62,
-        y: last.y + (p.y - last.y) * 0.62
-      });
+      // Follow the actual pointer instead of easing toward it: the old
+      // exponential lag clustered samples on direction changes, which showed
+      // up as a wobble once the finished line was thresholded for print.
+      if (Math.hypot(p.x - last.x, p.y - last.y) < 1.6) continue;
+      active.points.push(p);
     }
     queuePaint();
   };
-  const end = () => { drawing = false; active = null; refreshTools(); };
+  const end = () => {
+    if (active && active.points.length > 2) {
+      // One final high-quality pass.  This is the stroke that is printed, so
+      // the paper gets the smooth curve rather than the raw finger tremor.
+      active.smooth = smoothStroke(active.points, 3);
+      paintAll();
+    }
+    drawing = false;
+    active = null;
+    refreshTools();
+  };
 
   pad.addEventListener('pointerdown', start);
   pad.addEventListener('pointermove', move);
@@ -435,7 +447,7 @@ function drawMode() {
  * the recogniser reads the digits off the black screen and the reveal
  * is drawn from them.
  */
-export const SWIPE_TOGGLE_MODES = ['notes', 'eyes', 'magic', 'clock'];
+export const SWIPE_TOGGLE_MODES = ['notes', 'magic', 'clock'];
 
 /** True when a mode offers the dark-screen gesture input. */
 export function hasSwipeToggle(modeId) {
@@ -1269,17 +1281,13 @@ function eyesMode() {
   }
 
   wrap.append(status, h('div', { class: 'mt' }, video), h('div', { class: 'toolbar' }, start), out);
-  return attachSwipeToggle({
-    title: 'Eyes Mode', body: wrap,
+  return {
+    title: 'Eyes Mode',
+    body: wrap,
     onAction: () => { if (out.textContent) { ctx.setValues([out.textContent]); printCurrent(); } },
-    // Clearing drops the recognised text so the black screen does not
-    // restore it the next time it is opened.
     onClear: () => { out.textContent = ''; ctx.setValues([]); },
     cleanup: () => { cancelAnimationFrame(raf); stream?.getTracks().forEach(t => t.stop()); }
-  }, 'eyes', () => out.textContent, (text) => {
-    out.textContent = text;
-    ctx.setValues(text ? [text] : []);
-  });
+  };
 }
 
 /* ═══ 11. Magic Square ═════════════════════════════════════ */

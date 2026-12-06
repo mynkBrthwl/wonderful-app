@@ -164,7 +164,7 @@ export function renderTemplate(tpl, values = [], opts = {}) {
     nibAngle: handCfg.nibAngle ?? -0.55,
     ink: opts.inkColor || '#111111'
   };
-  const handScale = Math.max(0.5, Math.min(1.6, handCfg.scale ?? 1));
+  const handScale = Math.max(0.5, Math.min(3, handCfg.scale ?? 1));
 
   const fontStack = handwriting
     ? `"Bradley Hand","Segoe Script","Comic Sans MS",cursive`

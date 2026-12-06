@@ -29,6 +29,59 @@ export { BUILTIN_CHARS, BUILTIN_CHAR_LIST, CHAR_SETS, SPACE_ADV, PRELOADED_HAND 
 
 /* ── Built-in hand ───────────────────────────────────────── */
 
+/* ── Built-in hand font ───────────────────────────────────
+   The bundled "Jr Hand" face is the same handwriting font the reference
+   magic toolkit uses for its printed hand style.  Instead of rebuilding
+   those letters from skeleton polylines, the built-in hand renders real
+   font outlines: curves stay smooth at any print size and the hardware
+   gets clean 1-bit edges. */
+const BUILTIN_FONT_FAMILY = 'Jr Hand';
+const BUILTIN_FONT_STACK = `"${BUILTIN_FONT_FAMILY}", "Bradley Hand", "Segoe Script", "Snell Roundhand", cursive`;
+// Font em size per glyph-unit x-height (Jr Hand x-height ≈ 0.46 em).
+const BUILTIN_FONT_EM = 2.17;
+let _measureCtx = null;
+
+function measureCtx() {
+  if (_measureCtx) return _measureCtx;
+  if (typeof document === 'undefined' || !document.createElement) return null;
+  try {
+    _measureCtx = document.createElement('canvas').getContext('2d');
+  } catch (_) {
+    _measureCtx = null;
+  }
+  return _measureCtx;
+}
+
+/** Starts loading the bundled face; resolves once canvas can use it. */
+export function ensureHandwritingFont() {
+  if (typeof document === 'undefined' || !document.fonts?.load) return Promise.resolve(false);
+  return document.fonts.load(`16px "${BUILTIN_FONT_FAMILY}"`)
+    .then(() => document.fonts.ready)
+    .then(() => true)
+    .catch(() => false);
+}
+
+function isBuiltinHand(hand) {
+  return !hand || hand.builtin === true || hand.id === 'builtin';
+}
+
+/** True when the hand has its own recorded take for `ch`. */
+function hasOwnGlyph(hand, ch) {
+  const own = hand?.chars?.[ch];
+  return (Array.isArray(own) && own.length > 0) || !!own?.strokes;
+}
+
+function fontPxFor(size) {
+  return size * BUILTIN_FONT_EM;
+}
+
+function fontAdvance(ch, size) {
+  const c = measureCtx();
+  if (!c) return (BUILTIN_CHARS[ch]?.adv ?? 0.5) * size;
+  c.font = `${fontPxFor(size)}px ${BUILTIN_FONT_STACK}`;
+  return c.measureText(ch).width;
+}
+
 export const BUILTIN_HAND = {
   id: 'builtin',
   name: 'Wonderfool Hand',
@@ -362,8 +415,11 @@ function strokeInk(ctx, pts, style) {
     const gap = gaps[Math.min(i, gaps.length - 1)] || medianGap;
     const speed = Math.max(0.45, Math.min(2.4, gap / medianGap));
     const speedInk = 1.04 - 0.06 * (speed - 1);
-    const wobble = 0.985 + 0.025 * Math.sin(i * 0.17 + phase) +
-      (rand() - 0.5) * 0.015;
+    // Low-frequency width variation only.  A per-sample random wobble used
+    // to turn the outline into a row of bumps that binarised as a ragged,
+    // wavy edge on paper.
+    const wobble = 0.99 + 0.012 * Math.sin(i * 0.09 + phase) +
+      0.007 * Math.sin(i * 0.23 + phase * 1.7);
     let angle = phase;
     if (n > 1) {
       const j = Math.min(i, Math.max(0, n - 2));
@@ -379,12 +435,15 @@ function strokeInk(ctx, pts, style) {
   });
 
   // A tiny, low-frequency centre-line wander.  Rendering perfectly straight
-  // vector segments is the main reason synthetic handwriting reads as
-  // "computer font"; real ink always has a little fibre drag.
-  const wanderAmp = Math.max(0.15, pen * 0.055);
+  // vector segments reads as "computer font"; real ink has a little fibre
+  // drag.  The offset is smooth along the stroke (two slow sine waves) and
+  // deliberately contains no per-sample random component — random offsets
+  // were what made straight pen strokes look wavy and jagged after the
+  // 1-bit threshold.
+  const wanderAmp = Math.max(0.12, pen * 0.032);
   const wander = sm.map((q, i) =>
-    (rand() - 0.5) * wanderAmp +
-    0.3 * wanderAmp * Math.sin(i * 0.43 + phase * 3.1)
+    0.65 * wanderAmp * Math.sin(i * 0.16 + phase * 3.1) +
+    0.35 * wanderAmp * Math.sin(i * 0.061 + phase * 1.3)
   );
 
   ctx.save();
@@ -451,12 +510,16 @@ function strokeInk(ctx, pts, style) {
 /* ── Layout ──────────────────────────────────────────────── */
 
 function spaceWidth(o) {
-  return (o.spaceAdv ?? SPACE_ADV) * o.size * (o.scale ?? 1);
+  const unit = o.size * (o.scale ?? 1);
+  if (isBuiltinHand(o.hand)) return fontAdvance(' ', unit);
+  return (o.spaceAdv ?? SPACE_ADV) * unit;
 }
 
 function charWidth(ch, o) {
+  const unit = o.size * (o.scale ?? 1);
   if (ch === ' ') return spaceWidth(o);
-  return glyphAdvance(o.hand, ch) * o.size * (o.scale ?? 1) + o.letterSpacing;
+  if (isBuiltinHand(o.hand)) return fontAdvance(ch, unit) + o.letterSpacing;
+  return glyphAdvance(o.hand, ch) * unit + o.letterSpacing;
 }
 
 function lineWidth(chars, o) {
@@ -544,18 +607,21 @@ function mulberry32(seed) {
 export function drawHandText(ctx, text, x, baselineY, opts = {}) {
   const hand = opts.hand || BUILTIN_HAND;
   const size = Math.max(4, opts.size || 24);
+  const unit = size * (opts.scale ?? 1);
   const spacing = (opts.letterSpacing ?? 0.03) * size;
-  const o = { ...opts, hand, size };
+  // charWidth() works in device pixels, so normalise the letter spacing here
+  // while layoutHand() keeps receiving the fractional value it scales itself.
+  const o = { ...opts, hand, size, letterSpacing: spacing };
 
   const jitter = Math.max(0, Math.min(1, opts.jitter ?? 0.35));
   const slant = opts.slant ?? 0.14;
   // A 10 % lift over the raw setting keeps a 304 dpi head from binarising
   // the stroke into a dotted line; the Pen/Weight sliders still scale it.
-  const pen = Math.max(0.3, (opts.pen ?? 0.12) * size * 1.1);
+  const pen = Math.max(0.3, (opts.pen ?? 0.12) * unit * 1.1);
   const ink = opts.ink || '#111111';
   const alpha = opts.opacity ?? 1;
-  const lines = layoutHand(text, size, o);
-  const lh = lineHeightOf(size, opts);
+  const lines = layoutHand(text, size, opts);
+  const lh = lineHeightOf(size, opts) * (opts.scale ?? 1);
 
   const rand = mulberry32(opts.seed ?? ((Math.random() * 0xFFFFFFFF) >>> 0));
   const driftSeed = rand() * 100;
@@ -571,7 +637,7 @@ export function drawHandText(ctx, text, x, baselineY, opts = {}) {
                   : x;
 
     // Smooth low-frequency baseline drift across the line.
-    const drift = (wx) => jitter * size * 0.11 *
+    const drift = (wx) => jitter * unit * 0.11 *
       (Math.sin(wx * 0.011 + driftSeed) * 0.62 + Math.sin(wx * 0.027 + driftSeed * 2.3) * 0.38);
 
     let penX = anchorX;
@@ -580,18 +646,50 @@ export function drawHandText(ctx, text, x, baselineY, opts = {}) {
     for (const ch of line.chars) {
       if (ch === ' ') { penX += spaceWidth(o); continue; }
 
+      // The built-in hand is the bundled Jr Hand face.  Drawing outlines
+      // instead of skeleton strokes removes the wavy, dotted edges the old
+      // polyline alphabet produced at 304 dpi.  Recorded hands also fall
+      // back to this face for characters they never captured, so a partial
+      // alphabet still prints clean letters instead of skeleton strokes.
+      if (isBuiltinHand(hand) || !hasOwnGlyph(hand, ch)) {
+        const dy = (rand() - 0.5) * jitter * unit * 0.045 + drift(penX);
+        const dx = (rand() - 0.5) * jitter * unit * 0.02;
+        ctx.save();
+        ctx.font = `${fontPxFor(unit)}px ${BUILTIN_FONT_STACK}`;
+        ctx.fillStyle = ink;
+        ctx.strokeStyle = ink;
+        ctx.globalAlpha = alpha;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'alphabetic';
+        ctx.translate(penX + dx, baseY + dy);
+        // Every pen preset thickens the face with a matching round outline,
+        // so the lightest level is the bare fill and each step up is visibly
+        // heavier without turning into a different font.
+        const extra = Math.max(0, ((opts.pen ?? 0.12) - 0.05)) * unit * 0.5;
+        ctx.fillText(ch, 0, 0);
+        if (extra > 0.15) {
+          ctx.lineWidth = extra;
+          ctx.lineJoin = 'round';
+          ctx.lineCap = 'round';
+          ctx.strokeText(ch, 0, 0);
+        }
+        ctx.restore();
+        penX += charWidth(ch, o) + (rand() - 0.5) * jitter * unit * 0.05;
+        continue;
+      }
+
       const glyph = pickGlyph(hand, ch);
       if (!glyph) {
         // Unknown character: fall back to the system cursive face.
         ctx.save();
         ctx.fillStyle = ink;
         ctx.globalAlpha = alpha;
-        ctx.font = `italic ${size * 1.85}px "Bradley Hand","Segoe Script","Snell Roundhand",cursive`;
+        ctx.font = `italic ${unit * 1.85}px "Bradley Hand","Segoe Script","Snell Roundhand",cursive`;
         ctx.textAlign = 'left';
         ctx.textBaseline = 'alphabetic';
         ctx.fillText(ch, penX, baseY + drift(penX));
         ctx.restore();
-        penX += size * 0.62 + spacing;
+        penX += unit * 0.62 + spacing;
         continue;
       }
 
@@ -600,16 +698,16 @@ export function drawHandText(ctx, text, x, baselineY, opts = {}) {
       // visibly different, while still looking like the same hand.
       const rot = (rand() - 0.5) * jitter * 0.20;
       const sc = 1 + (rand() - 0.5) * jitter * 0.16;
-      const dy = (rand() - 0.5) * jitter * size * 0.09 + drift(penX);
-      const dx = (rand() - 0.5) * jitter * size * 0.055;
+      const dy = (rand() - 0.5) * jitter * unit * 0.09 + drift(penX);
+      const dx = (rand() - 0.5) * jitter * unit * 0.055;
       const slantJ = slant + (rand() - 0.5) * jitter * 0.09;
       const tanS = Math.tan(slantJ);
       const cosR = Math.cos(rot), sinR = Math.sin(rot);
       const ox = penX + dx, oy = baseY + dy;
 
       const transform = (gx, gy) => {
-        let px = gx * size * sc;
-        let py = gy * size * sc;
+        let px = gx * unit * sc;
+        let py = gy * unit * sc;
         px += -py * tanS;                       // forward slant
         const rx = px * cosR - py * sinR;       // tiny rotation
         const ry = px * sinR + py * cosR;
@@ -629,8 +727,8 @@ export function drawHandText(ctx, text, x, baselineY, opts = {}) {
         });
       }
 
-      penX += glyph.adv * size * sc + spacing +
-              (rand() - 0.5) * jitter * size * 0.10;
+      penX += glyph.adv * unit * sc + spacing +
+              (rand() - 0.5) * jitter * unit * 0.10;
     }
   });
 
@@ -658,17 +756,26 @@ export function fitHandSize(text, maxWidth, maxSize, minSize = 10, opts = {}) {
 
 export function renderHandSample(canvas, text, opts = {}) {
   const ctx = canvas.getContext('2d');
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-  const size = opts.size || 30;
-  drawHandText(ctx, text, canvas.width / 2, size * 1.6, {
-    align: 'center',
-    hand: opts.hand,
-    size,
-    jitter: opts.jitter ?? 0.35,
-    slant: opts.slant ?? 0.14,
-    pen: opts.pen ?? 0.10,
-    smooth: opts.smooth ?? 2,
-    ink: opts.ink || '#111111'
-  });
+  const paint = () => {
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    const size = opts.size || 30;
+    drawHandText(ctx, text, canvas.width / 2, size * 1.6, {
+      align: 'center',
+      hand: opts.hand,
+      size,
+      jitter: opts.jitter ?? 0.35,
+      slant: opts.slant ?? 0.14,
+      pen: opts.pen ?? 0.10,
+      smooth: opts.smooth ?? 2,
+      ink: opts.ink || '#111111'
+    });
+  };
+  paint();
+  // Canvas falls back to another cursive face until the bundled TTF has
+  // finished loading.  Repaint once it has so the live sample shows the real
+  // built-in hand instead of the system fallback.
+  if (isBuiltinHand(opts.hand)) {
+    ensureHandwritingFont().then(ok => { if (ok) paint(); });
+  }
 }

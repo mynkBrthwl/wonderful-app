@@ -157,8 +157,10 @@ try {
   // It must be available as a toggle in every mode except the ones that
   // have their own input, own the whole screen, or get their value from
   // somewhere else.
-  const excluded = ['image', 'observing', 'draw', 'api', 'swami', 'keyboard', 'voice'];
-  const expected = ['notes', 'eyes', 'magic', 'clock'];
+  // Eyes mode deliberately has no black-screen input: the camera is the
+  // input, so a dark overlay would fight the viewfinder.
+  const excluded = ['image', 'observing', 'draw', 'api', 'swami', 'keyboard', 'voice', 'eyes'];
+  const expected = ['notes', 'magic', 'clock'];
   const listMatch = modesSrc.match(/SWIPE_TOGGLE_MODES\s*=\s*\[([^\]]*)\]/);
   const listed = listMatch
     ? listMatch[1].split(',').map(s => s.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean)
