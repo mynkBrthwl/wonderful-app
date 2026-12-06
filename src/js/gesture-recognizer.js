@@ -367,10 +367,17 @@ export function recognizeGesture(strokes, opts = {}) {
   const input = prepareGesture(strokes);
   if (!input) return null;
 
+  // A numeric mode (magic square, clock) only ever needs digits, so the
+  // 0/O and 7/T ambiguities disappear when the alphabet is restricted.
+  const alphabet = opts.alphabet
+    ? String(opts.alphabet).toUpperCase().split('')
+    : null;
+
   let best = null;
   let second = null;
   const candidates = [];
   for (const template of TEMPLATES) {
+    if (alphabet && !alphabet.includes(template.char)) continue;
     const score = scoreTemplate(input, template);
     candidates.push({ char: template.char, score });
     if (!best || score < best.score) {

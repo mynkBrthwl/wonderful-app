@@ -7,7 +7,6 @@
    ═══════════════════════════════════════════════════════════ */
 
 import { renderTemplate, randomLotto, PAPER } from './templates.js';
-import { smoothStroke } from './handwriting.js';
 import { printer } from './printer.js';
 import { recognizeGesture } from './gesture-recognizer.js';
 import { createRecognizer, hasSpeech, UNSUPPORTED_MESSAGE } from './speech.js';
@@ -306,10 +305,7 @@ function drawMode() {
     ctx2.lineCap = 'round';
     ctx2.lineJoin = 'round';
     ctx2.beginPath();
-    // Prefer the smoothed copy taken when the pen lifted.  Drawing the raw
-    // pointer samples while the finger is down is fine, but the finished
-    // stroke is re-filtered so tremor never reaches the printer.
-    tracePath(s.smooth || s.points);
+    tracePath(s.points);
     ctx2.stroke();
     ctx2.globalAlpha = 1;
   };
@@ -352,25 +348,17 @@ function drawMode() {
     for (const ev of events) {
       const p = pos(ev);
       const last = active.points[active.points.length - 1];
-      // Follow the actual pointer instead of easing toward it: the old
-      // exponential lag clustered samples on direction changes, which showed
-      // up as a wobble once the finished line was thresholded for print.
-      if (Math.hypot(p.x - last.x, p.y - last.y) < 1.6) continue;
-      active.points.push(p);
+      // Ignore sub-dot noise, then ease toward the new sample.  This keeps
+      // the pen line calm instead of following every finger tremor.
+      if (Math.hypot(p.x - last.x, p.y - last.y) < 2.2) continue;
+      active.points.push({
+        x: last.x + (p.x - last.x) * 0.62,
+        y: last.y + (p.y - last.y) * 0.62
+      });
     }
     queuePaint();
   };
-  const end = () => {
-    if (active && active.points.length > 2) {
-      // One final high-quality pass.  This is the stroke that is printed, so
-      // the paper gets the smooth curve rather than the raw finger tremor.
-      active.smooth = smoothStroke(active.points, 3);
-      paintAll();
-    }
-    drawing = false;
-    active = null;
-    refreshTools();
-  };
+  const end = () => { drawing = false; active = null; refreshTools(); };
 
   pad.addEventListener('pointerdown', start);
   pad.addEventListener('pointermove', move);
@@ -467,9 +455,9 @@ export function hasSwipeToggle(modeId) {
  * @param {(text: string) => boolean} [print] custom print action
  * @param {string} [hint] mode-specific explanation
  */
-function attachSwipeToggle(mode, modeId, currentText, onText, print, hint) {
+function attachSwipeToggle(mode, modeId, currentText, onText, print, hint, alphabet) {
   if (!hasSwipeToggle(modeId)) return mode;
-  const toggle = swipeToggle(modeId, { currentText, onText, print, hint });
+  const toggle = swipeToggle(modeId, { currentText, onText, print, hint, alphabet });
   mode.body.append(toggle.element);
   const previousCleanup = mode.cleanup;
   mode.cleanup = () => {
@@ -497,7 +485,7 @@ function attachSwipeToggle(mode, modeId, currentText, onText, print, hint) {
  * @param {string} [opts.hint] mode-specific explanation
  * @returns {{ element: HTMLElement, cleanup: () => void }}
  */
-export function swipeToggle(modeId, { currentText, onText, print, hint } = {}) {
+export function swipeToggle(modeId, { currentText, onText, print, hint, alphabet } = {}) {
   const settings = ctx.settings?.() || {};
   const key = `swipeToggle_${modeId}`;
   const delaySeconds = () => {
@@ -527,6 +515,7 @@ export function swipeToggle(modeId, { currentText, onText, print, hint } = {}) {
       initialText: text,
       delaySeconds,
       print,
+      alphabet,
       onText: (next) => {
         onText?.(next);
       },
@@ -601,7 +590,7 @@ function vibrate(pattern) {
  * @returns {() => void} a function that removes the black screen
  */
 export function mountSwipeDarkScreen({
-  initialText = '', delaySeconds, onText, onPrinted, print, onExit
+  initialText = '', delaySeconds, onText, onPrinted, print, onExit, alphabet
 }) {
   const layer = h('div', {
     class: 'swipe-dark',
@@ -631,6 +620,29 @@ export function mountSwipeDarkScreen({
   let closed = false;
 
   const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+
+  // Keep the display awake while the black screen is up.  The surface looks
+  // like a switched-off phone, but the device itself must not auto-lock, or
+  // the gesture input is interrupted.  Uses the Screen Wake Lock API where
+  // available and silently does nothing elsewhere.
+  let wakeLock = null;
+  const requestWakeLock = async () => {
+    try {
+      if (navigator.wakeLock?.request) {
+        wakeLock = await navigator.wakeLock.request('screen');
+        wakeLock?.addEventListener?.('release', () => { wakeLock = null; });
+      }
+    } catch (_) { wakeLock = null; }
+  };
+  const releaseWakeLock = () => {
+    try { wakeLock?.release?.(); } catch (_) {}
+    wakeLock = null;
+  };
+  const onVisibility = () => {
+    if (!closed && document.visibilityState === 'visible' && !wakeLock) requestWakeLock();
+  };
+  document.addEventListener('visibilitychange', onVisibility);
+  requestWakeLock();
 
   const paint = () => {
     // The input surface must stay completely black — as if the phone were
@@ -749,6 +761,8 @@ export function mountSwipeDarkScreen({
     cancelRecognition();
     cancelPrint();
     if (hintTimer) clearTimeout(hintTimer);
+    releaseWakeLock();
+    document.removeEventListener('visibilitychange', onVisibility);
     window.removeEventListener('resize', resize);
     window.removeEventListener('keydown', onKey);
     layer.removeEventListener('pointerdown', onDown);
@@ -774,7 +788,10 @@ export function mountSwipeDarkScreen({
       // A space/backspace swipe has to cross a good part of the screen.
       // This stops a wide top bar (T, E, F) being mistaken for a space
       // when the user pauses before drawing the stem.
-      result = recognizeGesture(copy, { minSwipe: Math.min(width, height) * 0.45 });
+      result = recognizeGesture(copy, {
+        minSwipe: Math.min(width, height) * 0.45,
+        alphabet
+      });
       // A dot (a single tiny tap) is a full stop.
       if (!result && copy.length === 1 && copy[0].length) {
         const xs = copy[0].map(p => p[0]);
@@ -813,7 +830,7 @@ export function mountSwipeDarkScreen({
     // Wait long enough to let multi-stroke capitals (A, E, H, T…) finish;
     // the timer restarts on every new stroke.  The screen stays black, so a
     // premature match is the only visible failure mode.
-    recognizeTimer = setTimeout(finishCharacter, 1200);
+    recognizeTimer = setTimeout(finishCharacter, 900);
   };
 
   const localPoint = (e) => {
@@ -950,17 +967,6 @@ export function mountSwipeDarkScreen({
 
   hintTimer = setTimeout(() => { hint.style.opacity = '0'; }, 2000);
   resize();
-
-  // A clear control in the corner of the black screen: it is the only way
-  // to wipe a prediction without leaving the black screen, because the
-  // screen shows nothing at all.
-  const clearBtn = h('button', {
-    class: 'swipe-dark-clear',
-    type: 'button',
-    'aria-label': 'Clear',
-    onclick: (e) => { e.stopPropagation(); clear(); }
-  }, 'Clear');
-  layer.append(clearBtn);
 
   return release;
 }
@@ -1374,7 +1380,8 @@ function magicMode() {
     (text) => printMagic(text),
     'The screen turns black, like a phone that is switched off. Write the magic total ' +
     `(${MAGIC_MIN} or more) with your finger; the magic square is printed a few seconds ` +
-    'after the last digit. Three fingers tap leaves the black screen, two undo.'
+    'after the last digit. Three fingers tap leaves the black screen, two undo.',
+    '0123456789'
   );
 }
 
@@ -1461,7 +1468,8 @@ function clockMode() {
     (text) => printClock(text),
     'The screen turns black, like a phone that is switched off. Write the time ' +
     '(9:30, or 2130 for 21:30) with your finger; the clock is printed a few seconds ' +
-    'after the last digit. Three fingers tap leaves the black screen, two undo.'
+    'after the last digit. Three fingers tap leaves the black screen, two undo.',
+    '0123456789'
   );
 }
 
