@@ -120,8 +120,16 @@ public class DigitalInkPlugin: CAPPlugin, CAPBridgedPlugin {
         if loading { return }
         loading = true
 
-        guard let identifier = DigitalInkRecognitionModelIdentifier
-            .modelIdentifier(forLanguageTag: DigitalInkPlugin.languageTag) else {
+        let identifier: DigitalInkRecognitionModelIdentifier?
+        do {
+            identifier = try DigitalInkRecognitionModelIdentifier
+                .from(languageTag: DigitalInkPlugin.languageTag)
+        } catch {
+            finish(error: DigitalInkPlugin.failure(
+                "English model unavailable: \((error as NSError).localizedDescription)"))
+            return
+        }
+        guard identifier != nil else {
             finish(error: DigitalInkPlugin.failure("English model unavailable"))
             return
         }

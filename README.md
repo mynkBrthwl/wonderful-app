@@ -345,8 +345,7 @@ off. Input is confirmed by haptics only. The switch is remembered per mode, so
 the black screen can be kept only where it is actually used.
 
 On both **native builds** the black screen uses **ML Kit Digital Ink** —
-`DigitalInkPlugin.java` on Android and `DigitalInkPlugin.swift` on iOS (added
-to the Xcode project together with the `google-mlkit-swiftpm` package), both
+`DigitalInkPlugin.java` on Android and `DigitalInkPlugin.swift` on iOS, both
 driven by `src/js/digital-ink.js`. This is the same recogniser as the
 reference app's DIGITAL INK screen. The en-US model is downloaded once (needs
 a network connection the first time) and then runs on-device; stroke timing is
@@ -356,6 +355,19 @@ written continuously are recognised as a whole word, which is where the
 reference app's accuracy comes from. If the model is unavailable, the app
 falls back to the bundled matcher automatically (Settings shows which engine
 is active under each black-screen card).
+
+iOS wiring notes (ML Kit ships through the
+[`google-mlkit-swiftpm`](https://github.com/d-date/google-mlkit-swiftpm)
+package, since Google publishes it CocoaPods-only):
+
+- the app target links `MLKitDigitalInkRecognition` (needs iOS 15.5+)
+- the target's *Other Linker Flags* must keep `-ObjC -all_load`; ML Kit is
+  built from static archives that register through ObjC categories, and
+  without them the recogniser fails at runtime, not at build time
+- `MLKitDigitalInkRecognition_resource.bundle` is committed under
+  `ios/App/App/` and copied into the app bundle — SwiftPM cannot carry
+  resources inside a binary target, and a missing bundle fails recognition
+  rather than the build
 
 The fallback recogniser (`src/js/gesture-recognizer.js`) is a multi-stroke
 `$1`-style matcher: gestures are normalised, resampled by arc length and
