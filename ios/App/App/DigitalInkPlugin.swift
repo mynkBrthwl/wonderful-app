@@ -129,7 +129,7 @@ public class DigitalInkPlugin: CAPPlugin, CAPBridgedPlugin {
                 "English model unavailable: \((error as NSError).localizedDescription)"))
             return
         }
-        guard identifier != nil else {
+        guard let identifier = identifier else {
             finish(error: DigitalInkPlugin.failure("English model unavailable"))
             return
         }
