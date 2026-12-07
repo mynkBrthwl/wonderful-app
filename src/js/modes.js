@@ -8,7 +8,9 @@
 
 import { renderTemplate, randomLotto, PAPER } from './templates.js';
 import { printer } from './printer.js';
-import { recognizeInk, prepareDigitalInk } from './digital-ink.js';
+import {
+  recognizeInk, prepareDigitalInk, digitalInkState, hasNativeDigitalInk
+} from './digital-ink.js';
 import { createRecognizer, hasSpeech, UNSUPPORTED_MESSAGE } from './speech.js';
 import {
   renderMagicSquare, renderClock, parseTime, formatTime, MAGIC_MIN
@@ -560,15 +562,25 @@ export function swipeToggle(modeId, { currentText, onText, print, hint, alphabet
   button.disabled = !enabled;
   button.style.display = enabled ? '' : 'none';
 
+  const engineLabel = () => {
+    const st = digitalInkState();
+    if (hasNativeDigitalInk()) {
+      return st.source === 'mlkit'
+        ? 'ML Kit en-US'
+        : (st.error ? `built-in matcher (ML Kit: ${st.error})` : 'ML Kit en-US (loading)');
+    }
+    return 'built-in matcher';
+  };
+
   const element = h('div', { class: 'set-card' },
     row,
     h('div', { class: 'toolbar', style: 'padding:8px 16px 14px' }, button),
     h('p', { class: 'hint', style: 'padding:0 16px 14px' },
-      hint || (
-        'The screen turns black, like a phone that is switched off. Draw capital letters and ' +
-        'digits; the prediction prints itself a few seconds after the last character. ' +
-        'Three fingers tap leaves the black screen, two undo.')
-      )
+      (hint || (
+        'The screen turns black, like a phone that is switched off. Write letters and ' +
+        'digits; the prediction prints itself a few seconds after you stop. ' +
+        'Three fingers tap leaves the black screen, two undo.'
+      )) + ` Ink engine: ${engineLabel()}.`)
   );
 
   return {
@@ -691,7 +703,19 @@ export function mountSwipeDarkScreen({
 
   const cancelRecognition = () => {
     if (recognizeTimer) { clearTimeout(recognizeTimer); recognizeTimer = 0; }
+  };
+
+  // Results are processed in the order they were drawn.  ML Kit answers
+  // asynchronously, so a fast writer can start the next word before the
+  // previous one comes back; a queue keeps every character instead of
+  // dropping the late one.  `invalidateInk()` is for undo/clear/exit, where
+  // an in-flight result must not be appended any more.
+  const inkQueue = [];
+  let inkBusy = false;
+  const invalidateInk = () => {
+    cancelRecognition();
     recognizeSeq++;
+    inkQueue.length = 0;
   };
 
   // Warm the ML Kit model while the user positions their finger.  On the web
@@ -757,6 +781,7 @@ export function mountSwipeDarkScreen({
 
   const undo = () => {
     cancelPrint();
+    invalidateInk();
     if (text) {
       text = text.slice(0, -1);
       onText?.(text);
@@ -771,7 +796,7 @@ export function mountSwipeDarkScreen({
   /** Empties the prediction and cancels any pending auto-print. */
   const clear = () => {
     cancelPrint();
-    cancelRecognition();
+    invalidateInk();
     text = '';
     strokes = [];
     active = null;
@@ -783,7 +808,7 @@ export function mountSwipeDarkScreen({
   const release = () => {
     if (closed) return;
     closed = true;
-    cancelRecognition();
+    invalidateInk();
     cancelPrint();
     if (hintTimer) clearTimeout(hintTimer);
     releaseWakeLock();
@@ -799,7 +824,7 @@ export function mountSwipeDarkScreen({
     onExit?.();
   };
 
-  const finishCharacter = async () => {
+  const finishCharacter = () => {
     recognizeTimer = 0;
     if (closed || !strokes.length) return;
 
@@ -809,58 +834,84 @@ export function mountSwipeDarkScreen({
     strokes = [];
     active = null;
     paint();
-    const seq = ++recognizeSeq;
+    inkQueue.push(copy);
+    drainInk();
+  };
 
-    let result = null;
+  const drainInk = async () => {
+    if (inkBusy) return;
+    inkBusy = true;
     try {
-      // A space/backspace swipe has to cross a good part of the screen.
-      // This stops a wide top bar (T, E, F) being mistaken for a space
-      // when the user pauses before drawing the stem.
-      result = await recognizeInk(copy, {
-        minSwipe: Math.min(width, height) * 0.45,
-        alphabet
-      });
-      if (closed || seq !== recognizeSeq) return;
-      // A dot (a single tiny tap) is a full stop.
-      if (!result && copy.length === 1 && copy[0].length) {
-        const xs = copy[0].map(p => p[0]);
-        const ys = copy[0].map(p => p[1]);
-        const span = Math.max(
-          Math.max(...xs) - Math.min(...xs),
-          Math.max(...ys) - Math.min(...ys)
-        );
-        if (span < 9) result = { char: '.', text: '.', confidence: 0.10 };
+      while (!closed && inkQueue.length) {
+        const copy = inkQueue.shift();
+        const seq = recognizeSeq;
+        let result = null;
+        try {
+          // A space/backspace swipe has to cross a good part of the screen.
+          // This stops a wide top bar (T, E, F) being mistaken for a space
+          // when the user pauses before drawing the stem.
+          result = await recognizeInk(copy, {
+            minSwipe: Math.min(width, height) * 0.45,
+            alphabet,
+            // What is already written, so ML Kit has language context; and
+            // the size of the writing area, which tells it how large a
+            // single line is (that separates O from o, comma from slash).
+            preContext: text,
+            writingWidth: width,
+            writingHeight: height
+          });
+          if (closed || seq !== recognizeSeq) continue;
+          // A dot (a single tiny tap) is a full stop.
+          if (!result && copy.length === 1 && copy[0].length) {
+            const xs = copy[0].map(p => p[0]);
+            const ys = copy[0].map(p => p[1]);
+            const span = Math.max(
+              Math.max(...xs) - Math.min(...xs),
+              Math.max(...ys) - Math.min(...ys)
+            );
+            if (span < 9) result = { char: '.', text: '.', confidence: 0.10 };
+          }
+        } catch (_) {}
+
+        if (closed || seq !== recognizeSeq) continue;
+        if (!result?.char) {
+          vibrate([8, 40, 8]);
+          // A failed gesture must not silently cancel the pending auto-print.
+          if (text.trim()) schedulePrint();
+          continue;
+        }
+
+        if (result.char === '\b') {
+          if (!text) continue;
+          text = text.slice(0, -1);
+          onText?.(text);
+          vibrate(12);
+        } else {
+          // ML Kit can return a whole word for ink drawn with joined
+          // letters.  Appending the filtered text keeps that context — the
+          // reference app recognises words, not isolated glyphs, and its
+          // accuracy comes from exactly that.
+          text += result.text ?? result.char;
+          onText?.(text);
+          vibrate(result.confidence > 0.4 ? 18 : [10, 35, 10]);
+        }
+        schedulePrint();
       }
-    } catch (_) {}
-
-    if (closed || seq !== recognizeSeq) return;
-    if (!result?.char) {
-      vibrate([8, 40, 8]);
-      // A failed gesture must not silently cancel the pending auto-print.
-      if (text.trim()) schedulePrint();
-      return;
+    } finally {
+      inkBusy = false;
     }
-
-    if (result.char === '\b') {
-      if (!text) return;
-      text = text.slice(0, -1);
-      onText?.(text);
-      vibrate(12);
-    } else {
-      text += result.text ?? result.char;
-      onText?.(text);
-      vibrate(result.confidence > 0.4 ? 18 : [10, 35, 10]);
-    }
-    schedulePrint();
   };
 
   const scheduleRecognition = () => {
     cancelRecognition();
     if (!strokes.length) return;
-    // Wait long enough to let multi-stroke capitals (A, E, H, T…) finish;
-    // the timer restarts on every new stroke.  The screen stays black, so a
-    // premature match is the only visible failure mode.
-    recognizeTimer = setTimeout(finishCharacter, 900);
+    // ML Kit recognises whole words, so a longer pause lets continuously
+    // written letters collect into one word (word context is where its
+    // accuracy comes from) while still allowing multi-stroke capitals.  The
+    // bundled template matcher compares single glyphs, so it keeps the
+    // shorter per-character pause.
+    const wait = hasNativeDigitalInk() ? 1400 : 900;
+    recognizeTimer = setTimeout(finishCharacter, wait);
   };
 
   const localPoint = (e) => {
@@ -884,13 +935,17 @@ export function mountSwipeDarkScreen({
       gestureMoved = 0;
       gestureDownAt = now();
       cancelPrint();
+      // A new stroke may continue the current character/word, or start a
+      // new one.  Cancel the pending pause-timer so the two are never
+      // recognized as a garbled mix; the timer restarts when the pen lifts.
+      cancelRecognition();
       active = [[p[0], p[1], gestureDownAt]];
       strokes.push(active);
       paint();
     } else {
       maxPointers = Math.max(maxPointers, pointers.size);
       multiTouch = true;
-      cancelRecognition();
+      invalidateInk();
       // Discard the partial character: this gesture is multi-finger.
       strokes = [];
       active = null;
@@ -906,15 +961,30 @@ export function mountSwipeDarkScreen({
     if (!info) return;
     e.preventDefault();
 
-    const p = localPoint(e);
-    const step = Math.hypot(p[0] - info.last[0], p[1] - info.last[1]);
-    info.moved += step;
-    info.last = p;
-    gestureMoved = Math.max(gestureMoved, info.moved);
+    // Android delivers the intermediate samples of a fast stroke through
+    // getCoalescedEvents(); using only the dispatched point drops most of
+    // the pen path, which is exactly what made the ML Kit model see a
+    // coarse, jagged version of the letter.  The reference implementation
+    // adds every historical point of a MotionEvent, so do the same here.
+    const coalesced = e.getCoalescedEvents?.() || [];
+    const events = coalesced.length ? coalesced.slice() : [];
+    if (!events.length || events[events.length - 1] !== e) events.push(e);
 
-    if (pointers.size === 1 && active && step > 0) {
-      active.push([p[0], p[1], now()]);
-      // No on-screen ink: the stroke stays invisible by design.
+    for (const ev of events) {
+      const q = localPoint(ev);
+      const step = Math.hypot(q[0] - info.last[0], q[1] - info.last[1]);
+      if (!(step > 0)) continue;
+      info.moved += step;
+      info.last = q;
+      gestureMoved = Math.max(gestureMoved, info.moved);
+
+      if (pointers.size === 1 && active) {
+        const t = Number.isFinite(ev.timeStamp) && ev.timeStamp > 0
+          ? ev.timeStamp
+          : now();
+        active.push([q[0], q[1], t]);
+        // No on-screen ink: the stroke stays invisible by design.
+      }
     }
   }
 
@@ -960,7 +1030,7 @@ export function mountSwipeDarkScreen({
     if (!pointers.has(e.pointerId)) return;
     pointers.delete(e.pointerId);
     if (pointers.size === 0) {
-      cancelRecognition();
+      invalidateInk();
       strokes = [];
       active = null;
       multiTouch = false;

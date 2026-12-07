@@ -739,6 +739,56 @@ try {
   console.log(fallback?.char && fallback.source === 'gesture'
     ? '✅ digital ink falls back to the local recogniser on the web/iOS build'
     : '❌ digital ink did not fall back to the local recogniser');
+
+  // When the native bridge is present, ML Kit may answer with a whole word.
+  // That word must be kept (that context is what makes the reference app
+  // accurate) and only filtered by the mode's alphabet.
+  const realWindow = globalThis.window;
+  globalThis.window = {
+    Capacitor: {
+      Plugins: {
+        DigitalInk: {
+          recognize: async ({ strokes }) => {
+            const wide = JSON.stringify(strokes);
+            return { candidates: [{ text: wide.includes('9') ? '9:30' : 'HELLO' }] };
+          }
+        }
+      }
+    }
+  };
+  let seen = null;
+  globalThis.window = {
+    Capacitor: {
+      Plugins: {
+        DigitalInk: {
+          recognize: async (payload) => {
+            seen = payload;
+            // Two ranked candidates: the digits-only caller must skip past
+            // the word and take "930".
+            return { candidates: [{ text: 'HELLO' }, { text: '9:30' }] };
+          }
+        }
+      }
+    }
+  };
+  const word = await ink.recognizeInk(
+    [[[10, 300], [20, 180], [30, 300]]],
+    { preContext: 'the quick fox 0123456789', writingWidth: 390, writingHeight: 844 }
+  );
+  const contextOk = seen &&
+    seen.preContext === 'quick fox 0123456789' &&    // capped to 20 chars
+    seen.writingWidth === 390 && seen.writingHeight === 844;
+  const digits = await ink.recognizeInk(
+    [[[10, 300], [11, 299], [12, 300], [13, 301], [14, 300], [15, 299], [16, 300], [17, 301], [18, 300], [19, 300]]],
+    { alphabet: '0123456789' }
+  );
+  globalThis.window = realWindow;
+  console.log(word?.source === 'mlkit' && word.text === 'HELLO'
+    ? '✅ ML Kit word results are preserved instead of cut to one letter'
+    : `❌ ML Kit word result lost (${word?.text})`);
+  console.log(contextOk && digits?.text === '930'
+    ? '✅ pre-context and writing area reach ML Kit; alphabets filter word results'
+    : `❌ ML Kit context wrong (ctx=${!!contextOk}, digits=${digits?.text})`);
 } catch (e) {
   console.log('❌ Digital ink test failed:', e.message);
 }
@@ -989,6 +1039,32 @@ try {
   console.log(!hasVendorFrame
     ? '✅ unknown printers get a bare ESC/POS page (no 10 FF shutdown bytes)'
     : '❌ unknown printer still receives the vendor job wrapper');
+
+  // A tall, dense page is sent as several raster bands.  The pauses between
+  // them are what stop a large-font page from drawing more current than the
+  // printer's battery can sustain (which powered the printer off partway).
+  const banded = makePrinter(120);
+  const bandWrites = [];
+  banded.svc._writeChar.writeValueWithoutResponse = async (bytes) => {
+    bandWrites.push(Uint8Array.from(bytes));
+  };
+  banded.svc.printImage(blank(576, 300));
+  await idle(banded.svc);
+  const bandJob = new Uint8Array(bandWrites.reduce((a, w) => a + w.length, 0));
+  let bo = 0;
+  for (const w of bandWrites) { bandJob.set(w, bo); bo += w.length; }
+  let rasterHeaders = 0;
+  for (let i = 0; i + 4 <= bandJob.length; i++) {
+    if (bandJob[i] === 0x1D && bandJob[i + 1] === 0x76 &&
+        bandJob[i + 2] === 0x30 && bandJob[i + 3] === 0x00) rasterHeaders++;
+  }
+  const expectedBands = Math.ceil(300 / p.RASTER_BAND_ROWS);
+  const feedCount = (bandJob.reduce((n, b, i) =>
+    n + (b === 0x1B && bandJob[i + 1] === 0x4A ? 1 : 0), 0));
+  console.log(p.RASTER_BAND_ROWS === 48 && p.RASTER_BAND_GAP >= 80 &&
+      rasterHeaders === expectedBands && feedCount === 1
+    ? `✅ dense pages are split into ${rasterHeaders} paced raster bands`
+    : `❌ raster banding wrong (${rasterHeaders} headers, feed=${feedCount})`);
 
   // The Settings override must be able to force either framing.
   const frameSvc = new p.PrinterService();

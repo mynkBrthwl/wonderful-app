@@ -29,6 +29,14 @@ function plugin() {
   }
 }
 
+let lastSource = 'none';
+let lastError = '';
+
+/** Diagnostics for the Settings screen and logcat-style debugging. */
+export function digitalInkState() {
+  return { source: lastSource, error: lastError };
+}
+
 /** True when the ML Kit bridge is registered (Android native build). */
 export function hasNativeDigitalInk() {
   return typeof plugin()?.recognize === 'function';
@@ -40,8 +48,13 @@ export async function prepareDigitalInk() {
   if (!p?.prepare) return false;
   try {
     const res = await p.prepare();
-    return res?.ready !== false;
-  } catch (_) {
+    if (res?.ready === false) {
+      lastError = 'model not ready';
+      return false;
+    }
+    return true;
+  } catch (err) {
+    lastError = String(err?.message || err || 'model unavailable');
     return false;
   }
 }
@@ -78,32 +91,34 @@ function toNativeStrokes(strokes) {
 }
 
 /**
- * Picks the first allowed character from the candidate list.
+ * Picks the first candidate whose characters are all allowed.
  *
- * Each call to the black screen recognises one drawn character, but ML Kit
- * can answer with a short word (for example "THE" for a T with a long
- * crossbar).  Taking the first allowed character keeps the pending text at
- * one character per gesture.
+ * ML Kit recognises whole words, and the reference app relies on that
+ * language context: "HELLO" is far more reliable than H, E, L, L, O read in
+ * isolation.  The candidate is therefore kept whole, not cut to one letter;
+ * characters outside the mode's alphabet (e.g. the digits-only clock) are
+ * removed.
  */
 function pickText(candidates, alphabet) {
   const allowed = alphabet ? new Set(String(alphabet).toUpperCase().split('')) : null;
   for (const candidate of candidates || []) {
     let text = String(candidate?.text ?? '').trim().toUpperCase();
     if (!text) continue;
-    if (allowed) {
-      text = [...text].filter(ch => allowed.has(ch)).join('');
-      if (!text) continue;
-    }
-    return text[0];
+    if (allowed) text = [...text].filter(ch => allowed.has(ch)).join('');
+    // If an alphabet is set, a candidate with no allowed characters is not
+    // useful — let a lower-ranked candidate answer instead.
+    if (!text) continue;
+    return text;
   }
   return '';
 }
 
 /**
- * Recognises the strokes of one drawn character.
+ * Recognises the strokes drawn since the last pause.
  *
- * @param {Array<Array<[number,number]>>} strokes
- * @param {{alphabet?:string,minSwipe?:number}} [opts]
+ * @param {Array<Array<[number,number,number]>>} strokes
+ * @param {{alphabet?:string,minSwipe?:number,preContext?:string,
+ *   writingWidth?:number,writingHeight?:number}} [opts]
  * @returns {Promise<{char:string,text:string,confidence:number,source:string,
  *   runnerUp?:string|null}|null>}
  */
@@ -123,9 +138,17 @@ export async function recognizeInk(strokes, opts = {}) {
     try {
       const native = toNativeStrokes(strokes);
       if (native.length) {
-        const res = await p.recognize({ strokes: native });
+        const payload = { strokes: native };
+        // Pre-context (the text already written) is ML Kit's biggest
+        // accuracy lever: it resolves u/n, l/1 and word breaks.
+        if (opts.preContext) payload.preContext = String(opts.preContext).slice(-20);
+        if (opts.writingWidth > 0) payload.writingWidth = opts.writingWidth;
+        if (opts.writingHeight > 0) payload.writingHeight = opts.writingHeight;
+        const res = await p.recognize(payload);
         const text = pickText(res?.candidates, opts.alphabet);
         if (text) {
+          lastSource = 'mlkit';
+          lastError = '';
           return {
             char: text,
             text,
@@ -135,14 +158,18 @@ export async function recognizeInk(strokes, opts = {}) {
             source: 'mlkit'
           };
         }
+        lastError = 'no candidate matched the alphabet';
       }
-    } catch (_) {
+    } catch (err) {
       // A failed model/download must not swallow the character: use the
-      // bundled matcher below.
+      // bundled matcher below.  Keep the reason for the Settings/debug view.
+      lastError = String(err?.message || err || 'recognition failed');
+      try { console.warn('[digital ink] ML Kit failed:', lastError); } catch (_) {}
     }
   }
 
   const fallback = recognizeGesture(strokes, opts);
   if (!fallback?.char) return null;
+  lastSource = 'gesture';
   return { ...fallback, text: fallback.char, source: 'gesture' };
 }

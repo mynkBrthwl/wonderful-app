@@ -17,7 +17,9 @@ import com.google.mlkit.vision.digitalink.DigitalInkRecognizer;
 import com.google.mlkit.vision.digitalink.DigitalInkRecognizerOptions;
 import com.google.mlkit.vision.digitalink.Ink;
 import com.google.mlkit.vision.digitalink.RecognitionCandidate;
+import com.google.mlkit.vision.digitalink.RecognitionContext;
 import com.google.mlkit.vision.digitalink.RecognitionResult;
+import com.google.mlkit.vision.digitalink.WritingArea;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -178,8 +180,33 @@ public class DigitalInkPlugin extends Plugin {
             return;
         }
 
-        recognizer.recognize(ink)
-                .addOnSuccessListener(result -> onRecognized(result, call))
+        // Pre-context (text already written) and the writing area are ML
+        // Kit's main accuracy levers: they resolve u/n, l/1 and word breaks.
+        RecognitionContext context = null;
+        try {
+            String pre = call.getString("preContext", "");
+            Double w = call.getDouble("writingWidth");
+            Double h = call.getDouble("writingHeight");
+            if ((pre != null && !pre.isEmpty()) ||
+                    (w != null && h != null && w > 0 && h > 0)) {
+                RecognitionContext.Builder b = RecognitionContext.builder();
+                if (pre != null && !pre.isEmpty()) {
+                    b.setPreContext(pre.length() > 20
+                            ? pre.substring(pre.length() - 20) : pre);
+                }
+                if (w != null && h != null && w > 0 && h > 0) {
+                    b.setWritingArea(new WritingArea(w.floatValue(), h.floatValue()));
+                }
+                context = b.build();
+            }
+        } catch (Exception ignored) {
+            context = null;
+        }
+
+        com.google.android.gms.tasks.Task<RecognitionResult> task = context == null
+                ? recognizer.recognize(ink)
+                : recognizer.recognize(ink, context);
+        task.addOnSuccessListener(result -> onRecognized(result, call))
                 .addOnFailureListener(e -> ui(() -> call.reject(
                         "Recognition failed: " + e.getMessage())));
     }

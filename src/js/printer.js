@@ -184,6 +184,20 @@ export const JOB_GAPS = {
 };
 
 /**
+ * Raster band size and the short pause after each band.
+ *
+ * Thermal heads heat thousands of dots at once, and a page that is dense
+ * with ink (large text uses many more black dots per row) draws far more
+ * current than the battery can sustain for a full uninterrupted page.  The
+ * printer's protection then cuts the motor and the firmware reboots — seen
+ * as "it prints part of the page, then switches off".  Splitting the page
+ * into bands with a short recovery pause keeps the average current inside
+ * the battery's limit while printing the same pixels.
+ */
+export const RASTER_BAND_ROWS = 48;
+export const RASTER_BAND_GAP = 100;
+
+/**
  * Chooses the GATT write type for a link.
  *
  * iOS CoreBluetooth *silently drops* write-without-response calls when the
@@ -481,6 +495,102 @@ export function escposRaster(img, opts = {}) {
     out[p++] = 0x1D; out[p++] = 0x56; out[p++] = 66; out[p++] = 3; // GS V 66 3
   }
   return out.subarray(0, p);
+}
+
+/**
+ * Splits a tall page into several GS v 0 raster commands.
+ *
+ * Each band is a normal ESC/POS bitmap; the printer prints them
+ * consecutively, so the page looks identical.  The caller inserts a short
+ * pause between bands (RASTER_BAND_GAP), which is what keeps a dense,
+ * large-font page from drawing more current than the battery can supply.
+ *
+ * @param {{width:number,height:number,data:Uint8ClampedArray}} img
+ * @param {object} [opts] escposRaster() options (feed is forced off)
+ * @param {number} [bandRows]
+ * @returns {Uint8Array[]}
+ */
+export function escposRasterBands(img, opts = {}, bandRows = RASTER_BAND_ROWS) {
+  const rows = Math.max(8, Math.round(Number(bandRows) || RASTER_BAND_ROWS));
+  const o = { ...(typeof opts === 'number' ? { threshold: opts } : opts), feed: false };
+  if (!(img?.height > rows)) return [escposRaster(img, o)];
+
+  const bands = [];
+  const rowBytes = img.width * 4;
+  for (let y = 0; y < img.height; y += rows) {
+    const h = Math.min(rows, img.height - y);
+    const data = new Uint8ClampedArray(h * rowBytes);
+    data.set(img.data.subarray(y * rowBytes, (y + h) * rowBytes));
+    bands.push(escposRaster({ width: img.width, height: h, data }, o));
+  }
+  return bands;
+}
+
+/**
+ * Per-band recovery pause for a page.
+ *
+ * A band that contains a lot of black dots (large, bold handwriting) heats
+ * far more than a sparse one, so it gets a longer pause before the next
+ * band.  This keeps the average current low without slowing down pages that
+ * do not need it.
+ *
+ * @param {{width:number,height:number,data:Uint8ClampedArray}} img
+ * @param {number} bandRows
+ * @returns {number[]} one gap (ms) per band except the last
+ */
+export function bandRecoveryGaps(img, bandRows = RASTER_BAND_ROWS) {
+  const rows = Math.max(8, Math.round(Number(bandRows) || RASTER_BAND_ROWS));
+  const gaps = [];
+  for (let y = 0; y < img.height; y += rows) {
+    const endY = Math.min(img.height, y + rows);
+    const coverage = inkCoverage(img, y, endY);
+    // 0 % ink → short pause, 50 %+ ink → long pause (200 ms).
+    gaps.push(RASTER_BAND_GAP + Math.round(Math.min(1, coverage / 0.5) * 200));
+  }
+  return gaps;
+}
+
+/**
+ * Fraction of ink (0..1) on a horizontal slice of the page.
+ *
+ * Sampled rather than exhaustive: a strided pass is enough to tell "sparse
+ * text" from "a page full of solid glyphs".
+ */
+export function inkCoverage(img, fromY = 0, toY = img?.height || 0) {
+  if (!img?.width || !img.data) return 0;
+  const y0 = Math.max(0, Math.min(img.height, Math.floor(fromY)));
+  const y1 = Math.max(y0, Math.min(img.height, Math.ceil(toY)));
+  const xStep = Math.max(1, Math.floor(img.width / 288));
+  let dark = 0, total = 0;
+  for (let y = y0; y < y1; y += 2) {
+    const base = y * img.width * 4;
+    for (let x = 0; x < img.width; x += xStep) {
+      const i = base + x * 4;
+      if (img.data[i + 3] < 32) continue;
+      total++;
+      if ((img.data[i] + img.data[i + 1] + img.data[i + 2]) / 3 < 110) dark++;
+    }
+  }
+  return total ? dark / total : 0;
+}
+
+/**
+ * Density for one page, reduced when the page is very dense.
+ *
+ * Large handwriting puts far more dots on the head than small text, and at
+ * the "Dark" setting every one of those dots is burned harder.  The
+ * combination is what makes a pocket printer's protection cut the motor
+ * partway down a page.  Dropping a very dense page to Normal keeps the same
+ * pixels black (they are still burned) while drawing much less current.
+ *
+ * @param {number} density 0 light / 1 normal / 2 dark
+ * @param {number} coverage ink fraction 0..1
+ * @returns {number}
+ */
+export function safeDensity(density, coverage) {
+  const d = Math.max(0, Math.min(2, Math.round(Number(density) || 0)));
+  if (coverage >= 0.30) return Math.min(d, 1);
+  return d;
 }
 
 /**
@@ -1566,18 +1676,30 @@ export class PrinterService extends Emitter {
    * Sending density before the job is enabled leaves some firmware with a
    * stale head setting and a job that starts in the wrong mode.
    */
-  _frameSegments(page, { feedDots = 0 } = {}) {
+  _frameSegments(page, { feedDots = 0, bandGaps = null, density = null } = {}) {
     const vendor = this.usesVendorJob();
     const segments = [];
     if (vendor) {
       segments.push({ bytes: startPrintJob(), gap: JOB_GAPS.enable });
       segments.push({ bytes: printerWakeup(), gap: JOB_GAPS.wake });
-      segments.push({ bytes: setDensity(this.density), gap: JOB_GAPS.density });
+      segments.push({
+        bytes: setDensity(density == null ? this.density : density),
+        gap: JOB_GAPS.density
+      });
     }
-    // Let the firmware drain the bitmap before the feed/close segments.
-    segments.push({
-      bytes: page,
-      gap: vendor && feedDots > 0 ? JOB_GAPS.raster : 0
+    // A page may arrive as one bitmap or as several bands (dense pages are
+    // split so the head can cool between them).  Only the last band waits
+    // the full raster drain; the others get their recovery gap.
+    const pages = Array.isArray(page) ? page : [page];
+    pages.forEach((bytes, i) => {
+      if (!bytes?.length) return;
+      const last = i === pages.length - 1;
+      segments.push({
+        bytes,
+        gap: last
+          ? (vendor && feedDots > 0 ? JOB_GAPS.raster : 0)
+          : (bandGaps?.[i] ?? RASTER_BAND_GAP)
+      });
     });
     if (feedDots > 0) {
       segments.push({ bytes: paperFeed(feedDots), gap: JOB_GAPS.feed });
@@ -1638,9 +1760,19 @@ export class PrinterService extends Emitter {
     // TSPL is a label language, not an ESC/POS raster, so it never travels
     // inside the vendor job wrapper.
     const isTspl = this.protocol === 'tspl';
-    const bytes = isTspl
-      ? tsplBitmap(source, this.labelWidthMm, halftone)
-      : escposRaster(source, { ...halftone, feed: false });
+    // ESC/POS pages are split into bands with a short pause between them.
+    // A dense page (large handwriting is much denser than small text) draws
+    // a lot of current, and an uninterrupted run makes the printer's
+    // protection cut out partway down the page.  TSPL labels stay whole.
+    const bands = isTspl ? null
+      : escposRasterBands(source, { ...halftone, feed: false });
+    const bandGaps = bands && bands.length > 1
+      ? bandRecoveryGaps(source)
+      : null;
+    // A page that is mostly ink (large handwriting) must not also be burned
+    // at the Dark setting: that combination is what trips the printer's
+    // over-current protection partway down the page.
+    const density = safeDensity(this.density, inkCoverage(source));
 
     // iOS/Bluefy can fire the same print twice.  A caller-supplied key
     // (template + values + hand settings) catches that reliably even when
@@ -1670,8 +1802,8 @@ export class PrinterService extends Emitter {
     // job close); a standard ESC/POS printer gets a bare page.  The feed is
     // its own segment, after the raster has had time to drain.
     return this.sendSegments(isTspl
-      ? [{ bytes }]
-      : this._frameSegments(bytes, { feedDots: PRINT_FEED_DOTS }));
+      ? [{ bytes: tsplBitmap(source, this.labelWidthMm, halftone) }]
+      : this._frameSegments(bands, { feedDots: PRINT_FEED_DOTS, bandGaps, density }));
   }
 
   /** Prints a canvas (template preview, drawing, photo) at head width. */

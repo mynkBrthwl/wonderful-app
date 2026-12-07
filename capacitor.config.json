@@ -8,6 +8,6 @@
   "ios": {
     "contentInset": "never",
     "limitsNavigationsToAppBoundDomains": false,
-    "minVersion": "15.0"
+    "minVersion": "15.5"
   }
 }
