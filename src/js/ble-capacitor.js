@@ -29,12 +29,23 @@ function nativePlugin() {
   return plugin;
 }
 
-/** Expands a 16/32-bit UUID to the 128-bit form used in native event keys. */
-function normalizeUuid(uuid) {
+/**
+ * CoreBluetooth canonicalises every UUID that matches the Bluetooth base
+ * pattern to its short form: `CBUUID(string: "0000ff03-0000-…").uuidString`
+ * is "FF03".  The native layer emits notification events keyed on
+ * `uuidString.lowercased()`, so the listener key must use the same short
+ * form — a long-form key would never match and no notification (battery
+ * reply, printer status) would ever reach printer.js on iOS.
+ */
+function shortUuid(uuid) {
   const hex = String(uuid).replace(/[^0-9a-f]/gi, '').toLowerCase();
-  if (hex.length === 4) return `0000${hex}-0000-1000-8000-00805f9b34fb`;
-  if (hex.length === 8) return `${hex}-0000-1000-8000-00805f9b34fb`;
-  return String(uuid).toLowerCase();
+  if (hex.length === 32) {
+    let m = hex.match(/^0000([0-9a-f]{4})00001000800000805f9b34fb$/);
+    if (m) return m[1];
+    m = hex.match(/^([0-9a-f]{8})00001000800000805f9b34fb$/);
+    if (m) return m[1];
+  }
+  return hex;
 }
 
 /**
@@ -70,6 +81,15 @@ const BleBridge = {
   async write(options) {
     await nativePlugin().write({ ...options, value: dataViewToHex(options.value) });
   },
+  /**
+   * GATT read (battery level 2A19 and similar).  The native layer answers
+   * with a hex string; printer.js expects a DataView like Web Bluetooth's
+   * readValue().
+   */
+  async read(options) {
+    const result = await nativePlugin().read(options);
+    return hexToDataView(result?.value ?? '');
+  },
   async writeWithoutResponse(options) {
     await nativePlugin().writeWithoutResponse({ ...options, value: dataViewToHex(options.value) });
   },
@@ -92,7 +112,10 @@ const BleBridge = {
    */
   async startNotifications({ deviceId, service, characteristic }, callback) {
     const plugin = nativePlugin();
-    const key = `notification|${deviceId}|${normalizeUuid(service)}|${normalizeUuid(characteristic)}`;
+    // The native emitter keys events on `uuidString.lowercased()`, which is
+    // CoreBluetooth's SHORT canonical form for Bluetooth-base UUIDs — match
+    // it exactly or the event never reaches the listener.
+    const key = `notification|${deviceId}|${shortUuid(service)}|${shortUuid(characteristic)}`;
     const handle = await plugin.addListener(key, (event) => callback(event?.value));
     await plugin.startNotifications({ deviceId, service, characteristic });
     return handle;
@@ -240,6 +263,20 @@ class NativeCharacteristic {
 
   removeEventListener(type, callback) {
     if (type === 'characteristicvaluechanged') this._listeners.delete(callback);
+  }
+
+  /**
+   * Web Bluetooth readValue().  Used for the standard Battery Service level
+   * (180F/2A19); on the native bridge it maps to the plugin's read, which
+   * resolves with a hex string that is converted back to bytes.
+   */
+  async readValue() {
+    const client = await loadBleClient();
+    return client.read({
+      deviceId: this.deviceId,
+      service: this.serviceUuid,
+      characteristic: this.uuid
+    });
   }
 
   async writeValueWithoutResponse(value) {

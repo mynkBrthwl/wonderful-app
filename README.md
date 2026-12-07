@@ -141,6 +141,21 @@ For reverse engineering analysis and screenshot comparison:
     reports peripherals that advertise the requested service, so filtering by
     `ff00` hid every printer on a different service UUID. The native picker
     now lists every nearby device.
+  - **iOS write/read/notify fix**: the `@capacitor-community/bluetooth-le`
+    iOS plugin (v8.4.0 and upstream main) stored write/read/notify callbacks
+    under keys built from `CBUUID.uuidString` — which CoreBluetooth
+    canonicalises to the *short* form (`FF02`) — but resolved them in its
+    delegate callbacks through the *long expanded* uppercase form. For
+    16-bit-aliasable UUIDs (the whole `ff00` printer profile and the `180F`
+    battery service) the keys never matched, so on iOS every ACKed write
+    hung for the 5 s plugin timeout and then failed even though the bytes
+    had reached the printer: jobs were dropped, the printer marked
+    disconnected, and no page ever printed. Battery reads and notification
+    replies failed the same way. `tools/patch-ble-ios.mjs` (a postinstall
+    hook; node_modules is what the SwiftPM build compiles) rewrites those
+    keys to the `getKey()` form so ACKed writes, reads and notifications
+    resolve. The JS-side notification listener is likewise registered under
+    the native emitter's canonical short-UUID key.
   - Write pacing: the native iOS bridge reports the negotiated ATT MTU,
     so ACKed writes use the full 182-byte payload (~17 writes for a page
     instead of ~150). No-response links use the reference LuckPrinter

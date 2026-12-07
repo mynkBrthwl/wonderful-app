@@ -10,6 +10,7 @@
     "test": "node test.mjs",
     "test:ble": "node --experimental-vm-modules test-ble-polyfill.mjs",
     "test:all": "node test.mjs && npm run test:ble",
+    "postinstall": "node tools/patch-ble-ios.mjs",
     "preload": "node tools/make-preload.mjs",
     "serve": "node serve.js"
   },

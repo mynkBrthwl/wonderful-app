@@ -239,13 +239,24 @@ check('startNotifications uses the object form',
   startCall && startCall[1].deviceId === 'dev-1' && startCall[1].characteristic === BLE_NOTIFY,
   JSON.stringify(startCall));
 
-const notifyKey = `notification|dev-1|${BLE_SERVICE}|${BLE_NOTIFY}`;
-check('a per-characteristic notification listener is registered',
-  calls.some((c) => c[0] === 'addListener' && c[1] === notifyKey),
+/*
+ * The native iOS plugin emits notifications keyed on
+ * `notification|<device>|<service uuidString>|<characteristic uuidString>`
+ * — uuidString lowercased, which CoreBluetooth canonicalises to the SHORT
+ * form for Bluetooth-base UUIDs.  The polyfill must register the listener
+ * under exactly that key.
+ */
+const shortKey = `notification|dev-1|ff00|ff03`;
+check('a per-characteristic notification listener is registered under the short UUID key',
+  calls.some((c) => c[0] === 'addListener' && c[1] === shortKey),
   JSON.stringify(calls.filter((c) => c[0] === 'addListener')));
 
+check('the long-form UUID key is not used (it would never match the native emitter)',
+  !calls.some((c) => c[0] === 'addListener' &&
+    c[1] === `notification|dev-1|${BLE_SERVICE}|${BLE_NOTIFY}`));
+
 /* The native plugin emits notifications through the per-characteristic key. */
-notificationCb = FakeBleClient._listeners[notifyKey];
+notificationCb = FakeBleClient._listeners[shortKey];
 check('notification listener is installed', typeof notificationCb === 'function');
 
 notificationCb({ value: '58' });
@@ -257,7 +268,18 @@ check('notification byte value correct', received && received.getUint8(0) === 88
 /* A listener for another device must not share this characteristic's key. */
 check('notification key is scoped to the device',
   !Object.keys(FakeBleClient._listeners).includes(
-    `notification|other-device|${BLE_SERVICE}|${BLE_NOTIFY}`));
+    `notification|other-device|ff00|ff03`));
+
+/* ── readValue (Battery Service 180F/2A19) ───────────────────── */
+
+FakeBleClient.read = async (opts) => { calls.push(['read', opts]); return { value: '52' }; };
+const batteryValue = await writeChar.readValue();
+check('readValue maps to the native read with device/service/characteristic',
+  calls.some((c) => c[0] === 'read' && c[1].deviceId === 'dev-1' &&
+    c[1].service === BLE_SERVICE && c[1].characteristic === BLE_WRITE),
+  JSON.stringify(calls.filter((c) => c[0] === 'read')));
+check('readValue returns the bytes as a DataView', batteryValue instanceof DataView &&
+  batteryValue.getUint8(0) === 0x52);
 
 /* ── Disconnect bridging ─────────────────────────────────────── */
 
