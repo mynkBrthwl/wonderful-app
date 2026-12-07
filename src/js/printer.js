@@ -25,6 +25,13 @@ export const BLE_SERVICE = '0000ff00-0000-1000-8000-00805f9b34fb';
 export const BLE_NOTIFY_A = '0000ff03-0000-1000-8000-00805f9b34fb';
 export const BLE_NOTIFY_B = '0000ff01-0000-1000-8000-00805f9b34fb';
 export const BLE_WRITE   = '0000ff02-0000-1000-8000-00805f9b34fb';
+/**
+ * Standard Bluetooth SIG Battery Service.  Many printers expose this even
+ * when their vendor control protocol is not the `10 FF` family, which is the
+ * only safe way to show their charge level.
+ */
+export const BLE_BATTERY_SERVICE = '0000180f-0000-1000-8000-00805f9b34fb';
+export const BLE_BATTERY_LEVEL = '00002a19-0000-1000-8000-00805f9b34fb';
 
 /**
  * Printer families known to expose the ff00 BLE profile. Everything else
@@ -100,7 +107,12 @@ export const COMPACT_PRINT_WIDTH = 384;
  * throw away a third of the page.
  */
 export const COMPACT_HEAD_NAMES = [
-  'MXW', 'PERIPAGE', 'PAPERANG', 'PHOMEMO'
+  'MXW', 'PERIPAGE', 'PAPERANG', 'PHOMEMO',
+  // Common 58 mm / 203 dpi pocket families.  A 576-dot raster overruns
+  // their 384-dot line buffer, which presents as "prints one line, then the
+  // printer switches itself off".  Matching is by advertised name only.
+  'PT-', 'MTP', 'GOOJPRT', 'GT01', 'GB01', 'HM-', 'PJ-', '58MM', 'MINI',
+  'THERMAL PRINTER', 'BLUETOOTH PRINTER'
 ];
 
 /** True when the advertised name is a 384-dot pocket printer family. */
@@ -345,10 +357,12 @@ export function packRasterCrisp(img, opts = {}) {
   // between a solid 2-dot stroke and a broken one.  The slight ink bias
   // keeps handwriting weight without fattening the paper.
   const threshold = opts.threshold ?? 0.42;
-  // A whisper of threshold noise keeps a long straight edge from looking
-  // machine-perfect on thermal paper.  It used to be 4 %, which at 304 dpi
-  // broke a thin diagonal into a visibly ragged, pixelated edge.
-  const edgeNoise = opts.edgeNoise ?? 0.006;
+  // No threshold noise by default.  Even a small random field makes long
+  // straight edges and diagonal font strokes break into isolated pixels at
+  // 304 dpi; the 3× render plus the sub-dot soften below already keeps the
+  // result from looking mechanically perfect.  Callers that want paper grain
+  // can still pass `edgeNoise`.
+  const edgeNoise = opts.edgeNoise ?? 0;
   // Before the hard threshold, blend the print-resolution edge with a tiny
   // 3×3 binomial blur.  The supersampled render is already box-filtered, but
   // this final sub-dot softening rounds the corners where a diagonal crosses
@@ -754,6 +768,10 @@ export class PrinterService extends Emitter {
     this._writeDelayMs = 0;
     this._preferNoResponse = true;
     this._paceAdapted = false;
+    // A BLE notification can split a 2-byte battery reply into two packets;
+    // remember a leading 0x02 so the percentage in the next packet is not
+    // thrown away.
+    this._awaitBatteryValue = false;
 
     // Guards against a repeated trigger (iOS/Bluefy quirk) re-sending the
     // same page over and over.
@@ -1014,8 +1032,16 @@ export class PrinterService extends Emitter {
           // could be picked instead.
           const isVendorWrite = uuid === BLE_WRITE ||
             uuid === '0000ff02' || uuid === 'ff02';
+          const isBatteryLevel = uuid === BLE_BATTERY_LEVEL ||
+            uuid === '00002a19' || uuid === '2a19';
           if (writable && isVendorWrite) vendorWrite = ch;
           else if (writable && !writeChar) writeChar = ch;
+          if (isBatteryLevel) {
+            // Standard Battery Level: safe on every printer, unlike the
+            // vendor `10 FF` query.  Read once immediately and subscribe if
+            // the characteristic supports notifications.
+            await this._readBatteryCharacteristic(ch, props);
+          }
           if ((props.notify || props.indicate) &&
               (uuid === BLE_NOTIFY_A || uuid === BLE_NOTIFY_B ||
                uuid === '0000ff01' || uuid === 'ff01')) {
@@ -1155,7 +1181,13 @@ export class PrinterService extends Emitter {
   /** Polls the vendor battery while connected so the UI shows a level. */
   _startBatteryPoll() {
     this._stopBatteryPoll();
-    this.queryBattery();
+    // The first reply is easy to lose: the SPP socket or the BLE
+    // notification subscription may still be settling right after connect.
+    // Ask once at 250 ms, once at 1.5 s, then every minute.
+    this._batteryTimers = [
+      setTimeout(() => { if (this.connected && this.isVendorPrinter) this.queryBattery(); }, 250),
+      setTimeout(() => { if (this.connected && this.isVendorPrinter) this.queryBattery(); }, 1500)
+    ];
     this._batteryTimer = setInterval(() => {
       if (this.connected && this.isVendorPrinter) this.queryBattery();
     }, 60000);
@@ -1163,6 +1195,10 @@ export class PrinterService extends Emitter {
 
   _stopBatteryPoll() {
     if (this._batteryTimer) { clearInterval(this._batteryTimer); this._batteryTimer = null; }
+    if (this._batteryTimers) {
+      for (const t of this._batteryTimers) clearTimeout(t);
+      this._batteryTimers = null;
+    }
   }
 
   /* ── Classic Bluetooth SPP (Android native, fast path) ── */
@@ -1189,7 +1225,11 @@ export class PrinterService extends Emitter {
         spp.onDisconnect(() => this._handleSppDrop())
       ];
       this._bleChunkSize = 512;
-      this._writeDelayMs = 8;
+      // 512 B / 16 ms ≈ 32 KB/s.  The old 8 ms (64 KB/s) could overrun a
+      // pocket printer's raster buffer on a long page: the first few lines
+      // printed, then the firmware reset (seen as the printer switching off).
+      // This stays far faster than the BLE path while leaving headroom.
+      this._writeDelayMs = 16;
       this._preferNoResponse = true;
       this._reconnectAttempts = 0;
       this._remember(device.address, 'spp');
@@ -1280,6 +1320,35 @@ export class PrinterService extends Emitter {
   /* ── Vendor replies ────────────────────────────────────── */
 
   /**
+   * Reads the standard Bluetooth Battery Service characteristic (180F/2A19)
+   * and subscribes to it when the printer notifies.  This is safe on every
+   * firmware: it is a plain GATT read, not a vendor `10 FF` command.
+   */
+  async _readBatteryCharacteristic(ch, props = ch?.properties || {}) {
+    if (!ch) return false;
+    let read = false;
+    try {
+      const value = await ch.readValue?.();
+      if (value && (value.byteLength ?? value.length) >= 1) {
+        this._setBattery(value.getUint8 ? value.getUint8(0) : value[0]);
+        read = true;
+      }
+    } catch (_) {}
+    if (props.notify || props.indicate) {
+      try {
+        await ch.startNotifications();
+        ch.addEventListener('characteristicvaluechanged', (e) => {
+          const v = e.target.value;
+          if (!v || (v.byteLength ?? v.length) < 1) return;
+          this._setBattery(v.getUint8 ? v.getUint8(0) : v[0]);
+        });
+        read = true;
+      } catch (_) {}
+    }
+    return read;
+  }
+
+  /**
    * Handles a reply from the printer.
    *
    * The verified LuckPrinter protocol has no credit-byte handshake: the
@@ -1299,21 +1368,38 @@ export class PrinterService extends Emitter {
     const len = data.byteLength ?? data.length;
     if (!len) return;
     const first = data.getUint8 ? data.getUint8(0) : (data[0] & 0xFF);
+    if (!this.isVendorPrinter) return;
+    // Continuation of a battery reply whose 0x02 header arrived alone.
+    if (this._awaitBatteryValue) {
+      this._awaitBatteryValue = false;
+      if (first <= 100) {
+        this._setBattery(first);
+        return;
+      }
+    }
     // 0xAA / "OK" is the job-close acknowledgement.  There is nothing to
     // send back; it only confirms the page was accepted.
     if (first === 0xAA) return;
-    if (!this.isVendorPrinter) return;
     // Battery reply: 02 <percent> (and some firmware pads it to 3 bytes).
     // The percentage is the byte after 0x02, not the last byte, so a padding
     // byte cannot be mistaken for 100 %.
-    if (first === 0x02 && len >= 2) {
-      const pct = data.getUint8 ? data.getUint8(1) : (data[1] & 0xFF);
-      if (pct <= 100) {
-        this.batteryPercent = pct;
-        this.emit('battery', pct);
-        this.emit('state', this.snapshot());
+    if (first === 0x02) {
+      if (len >= 2) {
+        this._setBattery(data.getUint8 ? data.getUint8(1) : (data[1] & 0xFF));
+      } else {
+        this._awaitBatteryValue = true;
       }
     }
+  }
+
+  /** Records a charge level (0..100) and refreshes the UI subscribers. */
+  _setBattery(pct) {
+    const n = Math.round(Number(pct));
+    if (!Number.isFinite(n) || n < 0 || n > 100) return;
+    if (n === this.batteryPercent) return;
+    this.batteryPercent = n;
+    this.emit('battery', n);
+    this.emit('state', this.snapshot());
   }
 
   /* ── Sending ───────────────────────────────────────────── */

@@ -103,11 +103,17 @@ function fillGlyph(ctx, ch, extra) {
     ctx.fillText(ch, 0, 0);
     return;
   }
+  // No canvas filter: dilate the glyph with a ring of offset fills.  Stroking
+  // the outline (the old fallback) follows every concave vertex and leaves a
+  // spiky, zig-zag edge after thresholding; stamped fills keep the outline
+  // round and smooth.
+  const stamps = 10;
+  const r = extra * 0.5;
+  for (let i = 0; i < stamps; i++) {
+    const a = (i / stamps) * Math.PI * 2;
+    ctx.fillText(ch, Math.cos(a) * r, Math.sin(a) * r);
+  }
   ctx.fillText(ch, 0, 0);
-  ctx.lineWidth = extra;
-  ctx.lineJoin = 'round';
-  ctx.lineCap = 'round';
-  ctx.strokeText(ch, 0, 0);
 }
 
 export const BUILTIN_HAND = {

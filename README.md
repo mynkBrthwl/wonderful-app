@@ -185,7 +185,14 @@ For reverse engineering analysis and screenshot comparison:
     command — which is why the Seznik Nexa Pocket used to switch itself off on
     connect. The auto-shutdown timer is never written on connect, and every
     vendor control is refused for an unknown printer.
-  - Battery polling on connect and via notifications (vendor printers only)
+  - Battery on connect and via notifications: vendor printers answer
+    `10 FF 50 F1`, and **any** printer that exposes the standard Bluetooth
+    Battery Service (`180F` / `2A19`) is read without sending vendor bytes
+  - Classic SPP pages are paced at 512 B / 16 ms (≈32 KB/s): the previous
+    8 ms burst could overrun a pocket printer's raster buffer, which showed
+    up as one line printing and then the printer switching itself off
+  - Common 58 mm / 203 dpi pocket families are detected by name and driven at
+    their 384-dot head width instead of the 576-dot default
 
 Print quality is handled by a dedicated halftone stage: previews render at 2×
 and printed pages at 3×, then an exact area-average filter downsamples to the
@@ -332,16 +339,24 @@ is drawn while a character is being written, so it looks like a phone that is
 off. Input is confirmed by haptics only. The switch is remembered per mode, so
 the black screen can be kept only where it is actually used.
 
-The recogniser (`src/js/gesture-recognizer.js`) is a multi-stroke `$1`-style
-matcher: gestures are normalised, resampled by arc length and compared with
-block-letter templates using a symmetric chamfer distance, so stroke order and
-multi-stroke letters are handled naturally. Templates cover a range of natural
-widths, slants and hand tilts, and each glyph is also stored in a
-single-stroke form, so a letter written in one flowing motion is recognised
-just as well as one written in several. Pen-lift and endpoint hints separate
-otherwise similar shapes such as B and 8 or D and 0, but an *extra* pen lift
-never counts against a match — people write E as four lines and B in one
-motion, and both have to work.
+On the **Android build** the black screen uses **ML Kit Digital Ink**
+(`DigitalInkPlugin.java` + `src/js/digital-ink.js`) — the same recogniser as
+the reference app's DIGITAL INK screen. The en-US model is downloaded once
+(needs a network connection the first time) and then runs on-device; timing
+from the touch samples is passed through, so multi-stroke capitals and joined
+letters are read as real handwriting. If the model is unavailable, the app
+falls back to the bundled matcher automatically.
+
+The fallback recogniser (`src/js/gesture-recognizer.js`) is a multi-stroke
+`$1`-style matcher: gestures are normalised, resampled by arc length and
+compared with block-letter templates using a symmetric chamfer distance, so
+stroke order and multi-stroke letters are handled naturally. Templates cover a
+range of natural widths, slants and hand tilts, and each glyph is also stored
+in a single-stroke form, so a letter written in one flowing motion is
+recognised just as well as one written in several. Pen-lift and endpoint hints
+separate otherwise similar shapes such as B and 8 or D and 0, but an *extra*
+pen lift never counts against a match — people write E as four lines and B in
+one motion, and both have to work.
 
 ### Design System
 

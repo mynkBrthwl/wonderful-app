@@ -22,6 +22,7 @@ const requiredFiles = [
   'src/js/templates.js',
   'src/js/reveals.js',
   'src/js/gesture-recognizer.js',
+  'src/js/digital-ink.js',
   'src/js/handwriting.js',
   'src/js/hand-alphabet.js',
   'src/js/preloaded-handwriting.js',
@@ -721,6 +722,27 @@ try {
   console.log('❌ Swipe gesture test failed:', e.message);
 }
 
+/* ── Digital ink fallback (ML Kit bridge on Android) ──────── */
+console.log('\n🖊  Digital ink recognition:');
+try {
+  const ink = await import('./src/js/digital-ink.js');
+  const src = await (await import('node:fs/promises')).readFile('./src/js/digital-ink.js', 'utf8');
+  const nativeReady = /DigitalInk/.test(src) && /recognizeInk/.test(src) &&
+    /prepareDigitalInk/.test(src);
+  console.log(nativeReady
+    ? '✅ digital ink exposes the ML Kit bridge and the local fallback'
+    : '❌ digital ink bridge missing');
+
+  // No Capacitor bridge in Node: recognition must fall back to the bundled
+  // template matcher instead of throwing.
+  const fallback = await ink.recognizeInk([[[100, 300], [140, 180], [180, 300]]]);
+  console.log(fallback?.char && fallback.source === 'gesture'
+    ? '✅ digital ink falls back to the local recogniser on the web/iOS build'
+    : '❌ digital ink did not fall back to the local recogniser');
+} catch (e) {
+  console.log('❌ Digital ink test failed:', e.message);
+}
+
 /* ── Printer connectivity (ff00 BLE profile / SPP routing) ── */
 try {
   const p = await import('./src/js/printer.js');
@@ -1025,6 +1047,15 @@ try {
     ? '✅ known 203 dpi pocket printers are driven at 384 dots (48 bytes/row)'
     : `❌ compact head handling wrong (${cbpr * 8} dots)`);
 
+  // A generic 58 mm printer rarely advertises a recognisable vendor name.
+  // These common families must still get the 384-dot page; a 576-dot raster
+  // overruns their line buffer and the printer resets after the first line.
+  const genericPocket = ['GOOJPRT PT-210', 'MTP-II', 'HM-10', 'PJ-58']
+    .every(n => p.isCompactHeadPrinter(n));
+  console.log(genericPocket
+    ? '✅ generic 58 mm families are driven at the 384-dot head'
+    : '❌ generic 58 mm printer names are not detected');
+
   // ── Vendor job framing ───────────────────────────────────
   //
   // The vendor SDK wraps every page: setDensity, a 12-NUL wake burst,
@@ -1195,6 +1226,23 @@ try {
   console.log(replySvc.batteryPercent === 0x37 && replyWrites.length === 0
     ? '✅ a reply is observed, never answered with stray bytes'
     : `❌ reply handler wrote to the link (battery=${replySvc.batteryPercent}, writes=${replyWrites.length})`);
+
+  // Standard Bluetooth Battery Service (180F / 2A19): safe to read on any
+  // printer and the only battery source for non-vendor firmware.
+  const battSvc = new p.PrinterService();
+  battSvc.transport = 'ble';
+  battSvc.isVendorPrinter = false;
+  battSvc.state = 'connected';
+  const battChar = {
+    properties: { read: true },
+    readValue: async () => new DataView(new Uint8Array([0x52]).buffer)
+  };
+  await battSvc._readBatteryCharacteristic?.(battChar);
+  const battConstOk = p.BLE_BATTERY_SERVICE === '0000180f-0000-1000-8000-00805f9b34fb' &&
+    p.BLE_BATTERY_LEVEL === '00002a19-0000-1000-8000-00805f9b34fb';
+  console.log(battConstOk && battSvc.batteryPercent === 0x52
+    ? '✅ standard 180F battery level is read without vendor bytes'
+    : `❌ standard battery service missing (${battSvc.batteryPercent})`);
 
   const modesSrc = await (await import('node:fs/promises'))
     .readFile('./src/js/modes.js', 'utf8');

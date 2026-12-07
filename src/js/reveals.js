@@ -141,7 +141,13 @@ function drawPencilLine(ctx, x1, y1, x2, y2, rnd, opts = {}) {
   // hand.  The old 3 px-per-scale bow read as a squiggle at 304 dpi.
   const bow = (rnd() - 0.5) * 0.7 * scale;
   const phase = rnd() * Math.PI * 2;
-  const steps = Math.max(10, Math.round(len / (10 * scale)));
+  // Low-frequency, deterministic harmonics instead of a fresh random offset
+  // at every sample.  Per-sample noise gave the line a visibly zig-zag edge
+  // once it was thresholded for the thermal head; two slow waves still look
+  // hand-drawn but leave the contour smooth.
+  const wobble1 = Math.sin(phase * 1.7) * 0.55 + 0.45;
+  const wobble2 = Math.sin(phase * 3.1) * 0.35 + 0.25;
+  const steps = Math.max(24, Math.round(len / (7 * scale)));
   ctx.save();
   ctx.strokeStyle = ink;
   ctx.lineCap = 'round';
@@ -152,9 +158,11 @@ function drawPencilLine(ctx, x1, y1, x2, y2, rnd, opts = {}) {
   for (let i = 0; i <= steps; i++) {
     const t = i / steps;
     const curve = Math.sin(t * Math.PI) * bow;
-    const tremble = Math.sin(t * Math.PI * 2.3 + phase) * wobble * 0.5 +
-      (rnd() - 0.5) * wobble * 0.5;
-    const along = (rnd() - 0.5) * 0.2 * scale;
+    const tremble = (
+      Math.sin(t * Math.PI * 2.1 + phase) * wobble1 +
+      Math.sin(t * Math.PI * 5.3 + phase * 1.6) * wobble2
+    ) * wobble * 0.45;
+    const along = Math.sin(t * Math.PI * 3.1 + phase) * 0.16 * scale;
     const px = sx + (ex - sx) * t + nx * (curve + tremble) + ux * along;
     const py = sy + (ey - sy) * t + ny * (curve + tremble) + uy * along;
     if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
@@ -399,15 +407,28 @@ function drawCentreInk(ctx, cx, cy, size, rnd, ink) {
     const r = size * (0.45 + rnd() * 0.55);
     const ox = Math.cos(a) * d;
     const oy = Math.sin(a) * d;
-    ctx.beginPath();
-    const n = 10;
+    // Smooth closed blob: sample the irregular radius, then run a quadratic
+    // curve through the midpoints so the ink pool has no polygonal corners.
+    const n = 14;
     const spin = rnd() * Math.PI * 2;
-    for (let i = 0; i <= n; i++) {
+    const ring = [];
+    for (let i = 0; i < n; i++) {
       const q = spin + (i / n) * Math.PI * 2;
-      const rr = r * (0.74 + rnd() * 0.42);
-      const x = cx + ox + Math.cos(q) * rr;
-      const y = cy + oy + Math.sin(q) * rr * (0.82 + rnd() * 0.3);
-      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      const rr = r * (0.78 + rnd() * 0.34);
+      ring.push([
+        cx + ox + Math.cos(q) * rr,
+        cy + oy + Math.sin(q) * rr * (0.86 + rnd() * 0.22)
+      ]);
+    }
+    ctx.beginPath();
+    const mid = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+    let prev = mid(ring[n - 1], ring[0]);
+    ctx.moveTo(prev[0], prev[1]);
+    for (let i = 0; i < n; i++) {
+      const cur = ring[i];
+      const next = ring[(i + 1) % n];
+      const m = mid(cur, next);
+      ctx.quadraticCurveTo(cur[0], cur[1], m[0], m[1]);
     }
     ctx.closePath();
     ctx.fill();

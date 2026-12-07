@@ -8,11 +8,12 @@
 
 import { renderTemplate, randomLotto, PAPER } from './templates.js';
 import { printer } from './printer.js';
-import { recognizeGesture } from './gesture-recognizer.js';
+import { recognizeInk, prepareDigitalInk } from './digital-ink.js';
 import { createRecognizer, hasSpeech, UNSUPPORTED_MESSAGE } from './speech.js';
 import {
   renderMagicSquare, renderClock, parseTime, formatTime, MAGIC_MIN
 } from './reveals.js';
+import { smoothStroke } from './handwriting.js';
 
 /* ── Shared UI helpers ───────────────────────────────────── */
 
@@ -304,8 +305,23 @@ function drawMode() {
     ctx2.lineWidth = s.width;
     ctx2.lineCap = 'round';
     ctx2.lineJoin = 'round';
+    // Pointer samples are noisy at finger resolution.  A light Chaikin pass
+    // removes the small zig-zag between samples before the midpoint quad
+    // smooths the path, so a diagonal prints as a clean pen line instead of
+    // a staircase.  smoothStroke is pure, so repainting (Undo) is stable.
+    // The result is cached per stroke: paintAll runs every animation frame
+    // while drawing, and re-smoothing every stroke each frame is wasteful.
+    let points = s.points;
+    if (s.points.length > 2) {
+      if (!s._smooth || s._smoothLen !== s.points.length) {
+        s._smooth = smoothStroke(s.points.map(p => [p.x, p.y]), 2)
+          .map(([x, y]) => ({ x, y }));
+        s._smoothLen = s.points.length;
+      }
+      points = s._smooth;
+    }
     ctx2.beginPath();
-    tracePath(s.points);
+    tracePath(points);
     ctx2.stroke();
     ctx2.globalAlpha = 1;
   };
@@ -615,6 +631,10 @@ export function mountSwipeDarkScreen({
   let gestureMoved = 0;
   let gestureDownAt = 0;
   let recognizeTimer = 0;
+  // Bumped whenever the pending character is superseded or the surface is
+  // closed.  The ML Kit bridge answers asynchronously, and a late result for
+  // an earlier character must never be appended to a newer one.
+  let recognizeSeq = 0;
   let printTimer = 0;
   let hintTimer = 0;
   let closed = false;
@@ -671,7 +691,12 @@ export function mountSwipeDarkScreen({
 
   const cancelRecognition = () => {
     if (recognizeTimer) { clearTimeout(recognizeTimer); recognizeTimer = 0; }
+    recognizeSeq++;
   };
+
+  // Warm the ML Kit model while the user positions their finger.  On the web
+  // this is a no-op and the template matcher is used instead.
+  prepareDigitalInk().catch(() => {});
   const cancelPrint = () => {
     if (printTimer) { clearTimeout(printTimer); printTimer = 0; }
   };
@@ -774,24 +799,28 @@ export function mountSwipeDarkScreen({
     onExit?.();
   };
 
-  const finishCharacter = () => {
+  const finishCharacter = async () => {
     recognizeTimer = 0;
     if (closed || !strokes.length) return;
 
-    const copy = strokes.map(stroke => stroke.map(p => [p[0], p[1]]));
+    // Include time: ML Kit uses velocity, and the local matcher ignores the
+    // third coordinate.
+    const copy = strokes.map(stroke => stroke.map(p => [p[0], p[1], p[2]]));
     strokes = [];
     active = null;
     paint();
+    const seq = ++recognizeSeq;
 
     let result = null;
     try {
       // A space/backspace swipe has to cross a good part of the screen.
       // This stops a wide top bar (T, E, F) being mistaken for a space
       // when the user pauses before drawing the stem.
-      result = recognizeGesture(copy, {
+      result = await recognizeInk(copy, {
         minSwipe: Math.min(width, height) * 0.45,
         alphabet
       });
+      if (closed || seq !== recognizeSeq) return;
       // A dot (a single tiny tap) is a full stop.
       if (!result && copy.length === 1 && copy[0].length) {
         const xs = copy[0].map(p => p[0]);
@@ -800,10 +829,11 @@ export function mountSwipeDarkScreen({
           Math.max(...xs) - Math.min(...xs),
           Math.max(...ys) - Math.min(...ys)
         );
-        if (span < 9) result = { char: '.', confidence: 0.10 };
+        if (span < 9) result = { char: '.', text: '.', confidence: 0.10 };
       }
     } catch (_) {}
 
+    if (closed || seq !== recognizeSeq) return;
     if (!result?.char) {
       vibrate([8, 40, 8]);
       // A failed gesture must not silently cancel the pending auto-print.
@@ -817,7 +847,7 @@ export function mountSwipeDarkScreen({
       onText?.(text);
       vibrate(12);
     } else {
-      text += result.char;
+      text += result.text ?? result.char;
       onText?.(text);
       vibrate(result.confidence > 0.4 ? 18 : [10, 35, 10]);
     }
@@ -854,7 +884,7 @@ export function mountSwipeDarkScreen({
       gestureMoved = 0;
       gestureDownAt = now();
       cancelPrint();
-      active = [p];
+      active = [[p[0], p[1], gestureDownAt]];
       strokes.push(active);
       paint();
     } else {
@@ -883,7 +913,7 @@ export function mountSwipeDarkScreen({
     gestureMoved = Math.max(gestureMoved, info.moved);
 
     if (pointers.size === 1 && active && step > 0) {
-      active.push(p);
+      active.push([p[0], p[1], now()]);
       // No on-screen ink: the stroke stays invisible by design.
     }
   }

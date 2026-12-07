@@ -1492,6 +1492,10 @@ function refreshPrinterList() {
     } else {
       addRow('Printer', printer.deviceName,
         'Standard ESC/POS — vendor controls are not available for this printer');
+      if (printer.batteryPercent >= 0) {
+        addRow('Printer battery', `${printer.batteryPercent}%`, null,
+          h('span', { class: 'val' }, `${printer.batteryPercent}%`));
+      }
     }
     addRow('Disconnect', printer.deviceName, () => printer.disconnect());
   } else {
