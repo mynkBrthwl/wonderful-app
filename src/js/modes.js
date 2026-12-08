@@ -905,12 +905,12 @@ export function mountSwipeDarkScreen({
   const scheduleRecognition = () => {
     cancelRecognition();
     if (!strokes.length) return;
-    // ML Kit recognises whole words, so a longer pause lets continuously
-    // written letters collect into one word (word context is where its
-    // accuracy comes from) while still allowing multi-stroke capitals.  The
-    // bundled template matcher compares single glyphs, so it keeps the
-    // shorter per-character pause.
-    const wait = hasNativeDigitalInk() ? 1400 : 900;
+    // Keep the pause just long enough to collect a multi-stroke capital or a
+    // dot, but short enough that consecutive characters do not feel laggy.
+    // The recognition queue preserves order, so a fast writer can start the
+    // next character while the previous result is still being computed.
+    // 1400 ms made the black screen feel unresponsive after every stroke.
+    const wait = hasNativeDigitalInk() ? 700 : 550;
     recognizeTimer = setTimeout(finishCharacter, wait);
   };
 

@@ -202,7 +202,14 @@ For reverse engineering analysis and screenshot comparison:
     vendor control is refused for an unknown printer.
   - Battery on connect and via notifications: vendor printers answer
     `10 FF 50 F1`, and **any** printer that exposes the standard Bluetooth
-    Battery Service (`180F` / `2A19`) is read without sending vendor bytes
+    Battery Service (`180F` / `2A19`) is read without sending vendor bytes.
+    The level is shown for every connected printer and re-polled while
+    connected; the row also says when the printer does not report one.
+  - An unknown printer name defaults to the 384-dot pocket width instead of
+    the 576-dot default, because a 576-dot raster overruns a 58 mm line
+    buffer and makes the firmware reset.  After a failed job the next print
+    automatically drops to a conservative profile (384 dots, light density,
+    shorter bands, slower writes).
   - Classic SPP pages are paced at 512 B / 16 ms (≈32 KB/s): the previous
     8 ms burst could overrun a pocket printer's raster buffer, which showed
     up as one line printing and then the printer switching itself off

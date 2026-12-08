@@ -1132,6 +1132,47 @@ try {
     ? '✅ generic 58 mm families are driven at the 384-dot head'
     : '❌ generic 58 mm printer names are not detected');
 
+  // A printer whose name matches no table at all must still default to the
+  // safe 384-dot width: the 576-dot default overruns a generic 58 mm buffer.
+  const unknownName = makePrinter(120);
+  unknownName.svc.deviceName = 'M02';
+  unknownName.svc.printWidthDots = 576;
+  const unknownBytes = [];
+  unknownName.svc._writeChar.writeValueWithoutResponse = async (bytes) => {
+    unknownBytes.push(Uint8Array.from(bytes));
+  };
+  unknownName.svc.printImage(blank(576, 10));
+  await idle(unknownName.svc);
+  const unknownJob = new Uint8Array(unknownBytes.reduce((a, w) => a + w.length, 0));
+  let uo = 0;
+  for (const w of unknownBytes) { unknownJob.set(w, uo); uo += w.length; }
+  const ubpr = unknownJob.length > 5 ? (unknownJob[4] | (unknownJob[5] << 8)) : 0;
+  console.log(ubpr === 48
+    ? '✅ an unknown printer name defaults to the 384-dot head'
+    : `❌ unknown printer width wrong (${ubpr * 8} dots)`);
+
+  // After a failed job the next print uses the conservative profile.
+  const safe = makePrinter(120);
+  safe.svc.deviceName = 'SEZNIK NEXA POCKET';
+  safe.svc.isVendorPrinter = true;
+  safe.svc.printWidthDots = 576;
+  safe.svc._safeNextPrint = true;
+  const safeBytes = [];
+  safe.svc._writeChar.writeValueWithoutResponse = async (bytes) => {
+    safeBytes.push(Uint8Array.from(bytes));
+  };
+  safe.svc.printImage(blank(576, 60));
+  await idle(safe.svc);
+  const safeJob = new Uint8Array(safeBytes.reduce((a, w) => a + w.length, 0));
+  let sfo = 0;
+  for (const w of safeBytes) { safeJob.set(w, sfo); sfo += w.length; }
+  const safeBpr = safeJob.length > 26 ? (safeJob[25] | (safeJob[26] << 8)) : 0;
+  console.log(safeBpr === 48 && safeJob[20] === 0 &&
+      safe.svc._bleChunkSize <= 128 && safe.svc._writeDelayMs >= 20
+    ? '✅ a failed job retries at 384 dots, light density and slower writes'
+    : `❌ safe retry profile wrong (${safeBpr * 8} dots, density ${safeJob[20]}, ` +
+      `${safe.svc._bleChunkSize} B/${safe.svc._writeDelayMs} ms)`);
+
   // ── Vendor job framing ───────────────────────────────────
   //
   // The vendor SDK wraps every page: setDensity, a 12-NUL wake burst,

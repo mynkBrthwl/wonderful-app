@@ -121,6 +121,27 @@ export function isCompactHeadPrinter(name = '') {
   return COMPACT_HEAD_NAMES.some(p => up.includes(p));
 }
 
+/**
+ * Printers known to have a 576-dot (or wider) head.
+ *
+ * The default setting is 576 dots, but an unknown 58 mm pocket printer has a
+ * 384-dot line buffer.  Sending it a 576-dot raster overruns that buffer and
+ * the firmware resets — seen as a short motor buzz followed by the printer
+ * switching itself off.  Only positively identified wide-head families are
+ * allowed to keep the 576-dot default; everything else is driven at 384.
+ */
+export const WIDE_HEAD_NAMES = [
+  'SEZNIK', 'NEXA',
+  // 80 mm / 576-dot rebrands of the reference hardware.
+  'A80', 'L80', 'L90', '80MM', '80 MM', '80-M'
+];
+
+/** True when the advertised name is a known 576-dot (2-inch/80 mm) head. */
+export function isWideHeadPrinter(name = '') {
+  const up = String(name).toUpperCase();
+  return WIDE_HEAD_NAMES.some(p => up.includes(p));
+}
+
 /** Raster threshold used when dithering is disabled. */
 const RASTER_THRESHOLD = 150;
 
@@ -860,6 +881,14 @@ export class PrinterService extends Emitter {
     this._device = null;
     this._writeChar = null;
     this._batteryTimer = null;
+    // Standard Bluetooth Battery Service characteristics (180F/2A19) found
+    // during discovery.  They are re-read by the battery poll, so a level
+    // that failed to arrive on the first attempt still reaches the UI.
+    this._batteryChars = [];
+    // Set after a failed job.  The next print runs with a conservative
+    // profile (384 dots, light density, smaller bands, slower writes), which
+    // is what lets a printer that cut out on a dense page still print.
+    this._safeNextPrint = false;
     this._port = null;
     this._writer = null;
     this._reader = null;
@@ -1021,8 +1050,15 @@ export class PrinterService extends Emitter {
       this._job = null;
       this._jobOffset = 0;
       this.batteryPercent = -1;
-      // A drop mid-transfer means the link could not keep up: slow down.
-      if (this._pumping) this._degradePacing();
+      this._batteryChars = [];
+      // A drop mid-transfer means the link could not keep up: slow down and
+      // use the conservative print profile on the next attempt.
+      if (this._pumping) {
+        this._degradePacing();
+        this._safeNextPrint = true;
+        this._lastPrintKey = '';
+        this._lastPrintSig = null;
+      }
       this._setState('disconnected', 'Printer disconnected');
       // iOS drops the link during long writes; reconnect quietly instead of
       // making the user scan again.
@@ -1042,6 +1078,7 @@ export class PrinterService extends Emitter {
     this._job = null;
     this._jobOffset = 0;
     this._jobGap = 0;
+    this._batteryChars = [];
   }
 
   /**
@@ -1268,39 +1305,48 @@ export class PrinterService extends Emitter {
   /**
    * Runs the printer's own housekeeping after a connect.
    *
-   * Nothing here may switch the printer off, so the app deliberately sends
-   * NO vendor `10 FF` control bytes on connect.  Those bytes (auto power-off,
-   * density, battery) are proprietary to the reference firmware; on a
-   * printer that does not know the protocol they are read as a shutdown and
-   * the printer dies the moment it connects.  Even on a known vendor family
-   * they are only sent after an explicit user action in Printer / Settings.
+   * Nothing here may switch the printer off, so no *state-changing* vendor
+   * `10 FF` command (auto power-off, density, self-test) is sent on connect.
+   * Those bytes are proprietary to the reference firmware; on a printer that
+   * does not know the protocol they are read as a shutdown.  The battery
+   * query is a read and is gated on the vendor name; the standard battery
+   * service is read over plain GATT for every printer.
    */
   _afterConnect() {
-    // Read the battery on a known vendor printer so the status is current
-    // instead of blank, and keep polling while connected.  This is a read
-    // only — the auto power-off timer is deliberately NOT written here:
-    // writing it is what switched the printer off.  Both are gated on
-    // isVendorPrinter, because an unknown printer reads the 10 FF bytes as a
-    // shutdown.
-    if (this.isVendorPrinter) this._startBatteryPoll();
+    // Battery is read on connect for every printer: the vendor `10 FF 50 F1`
+    // query is only sent to known vendor firmware, while the standard
+    // Bluetooth Battery Service (180F/2A19) is read for anyone who exposes
+    // it.  The auto power-off timer is deliberately NOT written here:
+    // writing it is what switched the printer off.
+    this._startBatteryPoll();
     this.emit('status', this.isVendorPrinter
       ? 'Connected — ready to print'
       : 'Connected — standard ESC/POS, vendor controls skipped');
   }
 
-  /** Polls the vendor battery while connected so the UI shows a level. */
+  /** True when a standard 180F battery characteristic was discovered. */
+  get hasBatterySource() { return this._batteryChars.length > 0; }
+
+  /**
+   * Polls every available battery source while connected so the UI shows a
+   * level.  The vendor query is still gated on the printer name; the
+   * standard GATT read is safe on any printer.
+   */
   _startBatteryPoll() {
     this._stopBatteryPoll();
+    const ask = () => {
+      if (!this.connected) return;
+      if (this.isVendorPrinter) this.queryBattery();
+      this._pollStandardBattery();
+    };
     // The first reply is easy to lose: the SPP socket or the BLE
     // notification subscription may still be settling right after connect.
     // Ask once at 250 ms, once at 1.5 s, then every minute.
     this._batteryTimers = [
-      setTimeout(() => { if (this.connected && this.isVendorPrinter) this.queryBattery(); }, 250),
-      setTimeout(() => { if (this.connected && this.isVendorPrinter) this.queryBattery(); }, 1500)
+      setTimeout(ask, 250),
+      setTimeout(ask, 1500)
     ];
-    this._batteryTimer = setInterval(() => {
-      if (this.connected && this.isVendorPrinter) this.queryBattery();
-    }, 60000);
+    this._batteryTimer = setInterval(ask, 60000);
   }
 
   _stopBatteryPoll() {
@@ -1436,6 +1482,9 @@ export class PrinterService extends Emitter {
    */
   async _readBatteryCharacteristic(ch, props = ch?.properties || {}) {
     if (!ch) return false;
+    // Keep the characteristic so the poll can retry a read that failed while
+    // the link was still settling after connect.
+    if (!this._batteryChars.includes(ch)) this._batteryChars.push(ch);
     let read = false;
     try {
       const value = await ch.readValue?.();
@@ -1456,6 +1505,41 @@ export class PrinterService extends Emitter {
       } catch (_) {}
     }
     return read;
+  }
+
+  /**
+   * Re-reads every standard battery characteristic.  Returns the number of
+   * values that came back, so the UI can tell "no battery source" apart from
+   * "reading right now".
+   */
+  async _pollStandardBattery() {
+    if (!this.connected) return 0;
+    let count = 0;
+    for (const ch of this._batteryChars || []) {
+      try {
+        const value = await ch.readValue?.();
+        if (value && (value.byteLength ?? value.length) >= 1) {
+          this._setBattery(value.getUint8 ? value.getUint8(0) : value[0]);
+          count++;
+        }
+      } catch (_) {}
+    }
+    return count;
+  }
+
+  /**
+   * Public battery refresh for the Printer screen.  Works for both vendor
+   * firmware and the standard 180F service.
+   */
+  async refreshBattery() {
+    if (!this.connected) return false;
+    let available = false;
+    if (this.isVendorPrinter) {
+      this.queryBattery();
+      available = true;
+    }
+    if (await this._pollStandardBattery()) available = true;
+    return available;
   }
 
   /**
@@ -1621,6 +1705,12 @@ export class PrinterService extends Emitter {
       this._job = null;
       this._jobOffset = 0;
       this._jobGap = 0;
+      // The failed page never printed, so a retry must not be mistaken for
+      // the iOS double-trigger and silently suppressed.
+      this._lastPrintKey = '';
+      this._lastPrintSig = null;
+      this._lastPrintAt = 0;
+      this._safeNextPrint = true;
       this._degradePacing();
       this._setState('disconnected', `Write failed: ${err.message}`);
       this.emit('error', err.message);
@@ -1733,10 +1823,26 @@ export class PrinterService extends Emitter {
     // 384-dot setting from earlier builds printed every page two-thirds
     // wide, which read as "the print is too small".
     const compact = isCompactHeadPrinter(this.deviceName);
+    const wideHead = isWideHeadPrinter(this.deviceName);
+    const safe = this._safeNextPrint === true;
+    let requested = Number(this.printWidthDots) || DEFAULT_PRINT_WIDTH;
+    // A name we do not positively recognise is usually a 58 mm / 384-dot
+    // pocket printer.  The 576-dot default overruns its line buffer, which
+    // resets the firmware the instant printing starts, so fall back to 384
+    // unless the user has explicitly picked another width.
+    if (!compact && !wideHead && this.deviceName &&
+        requested === DEFAULT_PRINT_WIDTH) {
+      requested = COMPACT_PRINT_WIDTH;
+    }
     const headMax = compact ? COMPACT_PRINT_WIDTH : MAX_PRINT_WIDTH;
-    const widthFloor = compact ? 320 : DEFAULT_PRINT_WIDTH;
-    const width = Math.min(headMax,
-      Math.max(widthFloor, Number(this.printWidthDots) || DEFAULT_PRINT_WIDTH));
+    // Only a known wide-head printer keeps a 576-dot floor (that protects a
+    // stale 384-dot setting on a 304 dpi machine).  Unknown printers honour
+    // the configured width, so 384 is actually usable on a 58 mm head.
+    const widthFloor = compact ? 320 : (wideHead ? DEFAULT_PRINT_WIDTH : 320);
+    let width = Math.min(headMax, Math.max(widthFloor, requested));
+    // A printer that just cut out mid-job gets the smallest supported page
+    // next time.  384 dots is inside every pocket head's line buffer.
+    if (safe) width = Math.min(width, COMPACT_PRINT_WIDTH);
 
     // Resample the high-resolution (3×) page down to the exact head width.
     // The box filter here is what turns supersampled strokes into clean
@@ -1764,15 +1870,28 @@ export class PrinterService extends Emitter {
     // A dense page (large handwriting is much denser than small text) draws
     // a lot of current, and an uninterrupted run makes the printer's
     // protection cut out partway down the page.  TSPL labels stay whole.
+    // After a failure, use shorter bands so the head gets more cool-down
+    // pauses while the average current is at its highest (the first rows).
+    const bandRows = safe ? 24 : RASTER_BAND_ROWS;
     const bands = isTspl ? null
-      : escposRasterBands(source, { ...halftone, feed: false });
+      : escposRasterBands(source, { ...halftone, feed: false }, bandRows);
     const bandGaps = bands && bands.length > 1
-      ? bandRecoveryGaps(source)
+      ? bandRecoveryGaps(source, bandRows).map(g => g + (safe ? 200 : 0))
       : null;
     // A page that is mostly ink (large handwriting) must not also be burned
     // at the Dark setting: that combination is what trips the printer's
-    // over-current protection partway down the page.
-    const density = safeDensity(this.density, inkCoverage(source));
+    // over-current protection partway down the page.  Safe mode always
+    // prints light — a faint page is better than one that switches the
+    // printer off.
+    const density = safe ? 0 : safeDensity(this.density, inkCoverage(source));
+
+    if (safe) {
+      // Slower, smaller writes on the retry: an overflowed RX buffer is the
+      // other way a cheap BLE printer resets mid-page.
+      this._bleChunkSize = Math.min(
+        Number(this._bleChunkSize) || BLE_NO_RESP_CHUNK, BLE_NO_RESP_CHUNK);
+      this._writeDelayMs = Math.max(Number(this._writeDelayMs) || 0, 20);
+    }
 
     // iOS/Bluefy can fire the same print twice.  A caller-supplied key
     // (template + values + hand settings) catches that reliably even when
@@ -1801,6 +1920,7 @@ export class PrinterService extends Emitter {
     // Known vendor firmware needs the job wrapper (job open, wake, density,
     // job close); a standard ESC/POS printer gets a bare page.  The feed is
     // its own segment, after the raster has had time to drain.
+    this._safeNextPrint = false;
     return this.sendSegments(isTspl
       ? [{ bytes: tsplBitmap(source, this.labelWidthMm, halftone) }]
       : this._frameSegments(bands, { feedDots: PRINT_FEED_DOTS, bandGaps, density }));
