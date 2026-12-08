@@ -1272,6 +1272,27 @@ try {
     ? '✅ dropped link backs off to safer pacing (20 B / 4 ms)'
     : `❌ pacing backoff wrong (${pace._bleChunkSize} B / ${pace._writeDelayMs} ms)`);
 
+  // The auto-shutdown timer lives in RAM and is lost when the printer is
+  // powered off, so the firmware falls back to its own (much shorter)
+  // default.  It must be re-sent on every connect or the printer shuts down
+  // before the time the user chose.
+  const shut = new p.PrinterService();
+  shut.state = 'connected';
+  shut.deviceName = 'SEZNIK NEXA POCKET';
+  shut.isVendorPrinter = true;
+  shut.autoShutMinutes = 30;
+  const shutBytes = [];
+  shut._writeChar = {
+    properties: { writeWithoutResponse: true },
+    writeValueWithoutResponse: async (b) => { shutBytes.push(Uint8Array.from(b)); }
+  };
+  shut._afterConnect();
+  await new Promise(r => setTimeout(r, 2700));
+  const shutCmd = shutBytes.find(b => b[0] === 0x10 && b[1] === 0xFF && b[2] === 0x12);
+  console.log(shutCmd && shutCmd[3] === 0 && shutCmd[4] === 30
+    ? '✅ auto-shutdown timer is restored on connect (30 min)'
+    : `❌ auto-shutdown not restored (${shutCmd ? [...shutCmd].join(' ') : 'missing'})`);
+
   // ── Replies are observed, never answered ─────────────────
   //
   // The verified protocol has no 0xF0 credit handshake.  A 0x02 reply is

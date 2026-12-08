@@ -201,23 +201,35 @@ export function renderMagicSquare(tpl, total, opts = {}) {
   // then draw every cell at that size, so a 3-digit cell cannot make its
   // neighbours look bolder or larger.  (Previously each cell picked its own
   // random size and shrank individually.)
-  const digitBase = cell * 0.44;
-  let digitSize = digitBase;
+  //
+  // The text-height setting multiplies the glyph size in drawHandText, so the
+  // fit has to be computed on the *scaled* unit.  Cap the final height as well
+  // as the width: a width-only fit let tall digits grow out of the top and
+  // bottom of the cell as the setting was raised.
+  const scaled = Math.max(0.5, Math.min(3, style.scale ?? 1));
+  // drawHandText renders at `size * scale`, so cap that *final* unit: a glyph
+  // is about 1.5× its unit tall, so 0.46 keeps it comfortably inside the cell
+  // even when the text-height setting is raised.  (Capping `size` alone let
+  // the height grow without bound and the numbers spilled out of the grid.)
+  const maxUnit = cell * 0.46;
+  let digitSize = Math.min(cell * 0.44, maxUnit / scaled);
   if (style.hand) {
-    const room = cell * 0.84;
+    const room = cell * 0.82;
     for (const row of grid) {
       for (const v of row) {
-        const measured = measureHand(String(v), digitBase, {
+        // Measured at size 1: layoutHand already folds style.scale into the
+        // advance, so the result is directly the largest size that fits.
+        const measured = measureHand(String(v), 1, {
           hand: style.hand,
-          scale: style.scale
+          scale: scaled
         });
         if (measured.width > room) {
-          digitSize = Math.min(digitSize, digitBase * (room / measured.width));
+          digitSize = Math.min(digitSize, room / measured.width);
         }
       }
     }
   } else {
-    digitSize = cell * 0.40;
+    digitSize = Math.min(cell * 0.40, maxUnit);
   }
 
   // Grid weight is exactly the digits' own stroke: drawHandText draws the
@@ -290,7 +302,7 @@ export function renderMagicSquare(tpl, total, opts = {}) {
         // Just enough rotation to look written by hand, not enough to make
         // the row uneven.
         ctx.rotate((rnd() - 0.5) * 0.035);
-        drawHandText(ctx, value, 0, digitSize * 0.42, {
+        drawHandText(ctx, value, 0, digitSize * scaled * 0.70, {
           ...style,
           size: digitSize,
           align: 'center',
@@ -548,6 +560,11 @@ export function renderClock(tpl, hour, minute, opts = {}) {
   }
 
   // 12 / 3 / 6 / 9, each written at a slightly different size and angle.
+  // The text-height setting multiplies the glyph size, so cap the final unit
+  // as well: without the cap a high setting grew the labels straight through
+  // the ring even though the ring itself only grows a little.
+  const labelScale = Math.max(0.5, Math.min(3, style.scale ?? 1));
+  const maxLabelUnit = radius * 0.30;
   const labels = [
     ['12', 0, -1],
     ['3', 1, 0],
@@ -555,7 +572,8 @@ export function renderClock(tpl, hour, minute, opts = {}) {
     ['9', -1, 0]
   ];
   for (const [text, dx, dy] of labels) {
-    const size = baseSize * (0.9 + rnd() * 0.18);
+    const wanted = baseSize * (0.9 + rnd() * 0.18);
+    const size = style.hand ? Math.min(wanted, maxLabelUnit / labelScale) : wanted;
     const offset = radius * (0.70 + (rnd() - 0.5) * 0.02);
     const x = cx + dx * offset + (rnd() - 0.5) * 3 * scale;
     const y = cy + dy * offset + (rnd() - 0.5) * 3 * scale;
@@ -563,7 +581,7 @@ export function renderClock(tpl, hour, minute, opts = {}) {
       ctx.save();
       ctx.translate(x, y);
       ctx.rotate((rnd() - 0.5) * 0.055);
-      drawHandText(ctx, text, 0, size * 0.36, {
+      drawHandText(ctx, text, 0, size * labelScale * 0.70, {
         ...style, size, align: 'center',
         seed: 200 + text.charCodeAt(0) + Math.floor(rnd() * 50)
       });

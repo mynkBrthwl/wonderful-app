@@ -143,6 +143,16 @@ export const BLE_MAX_CHUNK = 182;
 export const BLE_SAFE_CHUNK = 20;
 
 /**
+ * Native iOS payload for a healthy link.
+ *
+ * A 182-byte burst overran this firmware's RX buffer, but 20 bytes was
+ * unnecessarily slow.  40 bytes is exactly double the safe payload: it halves
+ * the number of GATT round-trips (roughly doubling the page rate) while
+ * staying far below the size that resets the printer.
+ */
+export const BLE_NATIVE_CHUNK = 40;
+
+/**
  * No-response payload and inter-chunk gap used by the reference
  * LuckPrinter driver (128 B / 6 ms over CoreBluetooth).  ACK-free writes
  * are what make a page print in seconds instead of tens of seconds, but
@@ -806,6 +816,7 @@ export class PrinterService extends Emitter {
     this._batteryPending = false;
     this._batteryAskedAt = 0;
     this._batteryPendingTimer = null;
+    this._shutTimer = null;
     this._port = null;
     this._writer = null;
     this._reader = null;
@@ -973,6 +984,7 @@ export class PrinterService extends Emitter {
       this.batteryPercent = -1;
       this._batteryChars = [];
       this._probeChars = [];
+      if (this._shutTimer) { clearTimeout(this._shutTimer); this._shutTimer = null; }
       // A drop mid-transfer means the link could not keep up: slow down.
       if (this._pumping) {
         this._degradePacing();
@@ -991,6 +1003,7 @@ export class PrinterService extends Emitter {
     if (this._device && this._disconnectHandler) {
       try { this._device.removeEventListener('gattserverdisconnected', this._disconnectHandler); } catch (_) {}
     }
+    if (this._shutTimer) { clearTimeout(this._shutTimer); this._shutTimer = null; }
     this._device = null;
     this._gatt = null;
     this._writeChar = null;
@@ -1210,21 +1223,22 @@ export class PrinterService extends Emitter {
           // Reference driver values (CoreBluetooth / Web Bluetooth):
           // 128-byte ACK-free writes with a 6 ms gap.  On the native iOS
           // link the pocket firmware's RX buffer is much smaller, so it is
-          // driven at the safe 20-byte payload; the first print used to
-          // overrun it and reset the printer.
+          // driven at a small payload that still roughly doubles the old
+          // safe rate without overrunning the buffer.
           this._bleChunkSize = this._isNative()
-            ? BLE_SAFE_CHUNK
+            ? BLE_NATIVE_CHUNK
             : Math.min(maxCharLength, BLE_NO_RESP_CHUNK);
           this._writeDelayMs = BLE_NO_RESP_DELAY;
         }
       } else {
         // With-response: an ATT ack only proves the packet reached the
-        // printer's BLE stack, not that its raster buffer drained.  The
-        // native iOS path therefore uses the firmware-safe 20-byte payload;
-        // a 182-byte stream made this printer cut power on the first job and
-        // only succeed after the link had been degraded to 20 bytes.
+        // printer's BLE stack, not that its raster buffer drained.  A
+        // 182-byte stream made this printer cut power on the first job, so
+        // the native path uses 40 bytes: double the proven-safe 20-byte
+        // payload (about twice the page rate) and still far below the
+        // overrun size.
         this._bleChunkSize = this._isNative()
-          ? BLE_SAFE_CHUNK
+          ? BLE_NATIVE_CHUNK
           : maxCharLength;
         // The ACKed write already blocks until the packet is accepted, so
         // the explicit gap is only a guard against a firmware that acks
@@ -1268,9 +1282,22 @@ export class PrinterService extends Emitter {
     // Battery is read on connect for every printer: the vendor `10 FF 50 F1`
     // query is only sent to known vendor firmware, while the standard
     // Bluetooth Battery Service (180F/2A19) is read for anyone who exposes
-    // it.  The auto power-off timer is deliberately NOT written here:
-    // writing it is what switched the printer off.
+    // it.  State-changing vendor commands stay gated on the vendor name.
     this._startBatteryPoll();
+    // The firmware forgets the configured auto-shutdown time when it is
+    // powered off, and falls back to its own (much shorter) default.  Restore
+    // the saved value for known vendor firmware once the link has settled.
+    // 0 means "never": writing it is both pointless and risky on some
+    // firmware, so only a real timer is re-sent.
+    if (this.isVendorPrinter && Number(this.autoShutMinutes) > 0) {
+      if (this._shutTimer) clearTimeout(this._shutTimer);
+      this._shutTimer = setTimeout(() => {
+        this._shutTimer = null;
+        if (this.connected && this.isVendorPrinter && this.autoShutMinutes > 0) {
+          this.setShutTime(this.autoShutMinutes);
+        }
+      }, 2500);
+    }
     this.emit('status', this.isVendorPrinter
       ? 'Connected — ready to print'
       : 'Connected — standard ESC/POS, vendor controls skipped');
@@ -1831,9 +1858,10 @@ export class PrinterService extends Emitter {
     const isTspl = this.protocol === 'tspl';
     // One raster command per page.  Splitting the page into bands made the
     // motor stop and restart every few millimetres, which printed as
-    // fragments/gaps on the target hardware.  The 20-byte native write pace
-    // keeps the printer's RX buffer from overrunning, which was the real
-    // cause of the first-print shutdown.
+    // fragments/gaps on the target hardware.  The small native write pace
+    // (40 bytes per ACKed write, backing off to 20) keeps the printer's RX
+    // buffer from overrunning, which was the real cause of the first-print
+    // shutdown.
     const page = isTspl ? null : escposRaster(source, { ...halftone, feed: false });
     // A page that is mostly ink (large handwriting) must not also be burned
     // at the Dark setting: that combination is what trips the printer's
@@ -1965,6 +1993,7 @@ export class PrinterService extends Emitter {
     this._reconnectAttempts = 0;
     this._keepReading = false;
     this._stopBatteryPoll();
+    if (this._shutTimer) { clearTimeout(this._shutTimer); this._shutTimer = null; }
     if (this.transport === 'spp') {
       try { await spp.disconnect(); } catch (_) {}
       if (this._sppUnsub) for (const fn of this._sppUnsub) { try { fn(); } catch (_) {} }

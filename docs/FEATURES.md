@@ -344,10 +344,10 @@ Then set `https://your-domain.example/wonderful-api` in Settings → API endpoin
   vendor families. A drop during a print triggers a quiet reconnect and the
   write size steps back to the safe 20-byte payload.
 * The native iOS bridge reads the negotiated ATT MTU, but the print stream is
-  deliberately paced at the firmware-safe 20-byte payload.  A 182-byte burst
-  overran this printer's RX buffer and reset the firmware on the first print
-  after power-on; later prints only worked because the link had already
-  degraded to 20 bytes. No-response links use the reference driver's
+  deliberately paced at 40 bytes — double the proven-safe 20-byte payload, so
+  a page prints about twice as fast while staying far below the burst size
+  that overran this printer's RX buffer and reset the firmware.  A dropped
+  link falls back to 20 bytes. No-response links use the reference driver's
   128-byte / 6 ms pacing.
 * A vendor page is transmitted in protocol segments — job enable, wake,
   density, raster, 2 s drain, feed, job close — with the same settle times
