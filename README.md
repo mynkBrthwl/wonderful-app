@@ -210,11 +210,11 @@ For reverse engineering analysis and screenshot comparison:
     level ever arrives.
   - The page is sent as **one continuous raster command**.  Splitting it into
     bands made the motor stop and restart, which printed as fragments/gaps.
-    On the native iOS link the write payload is paced at 40 bytes — double
-    the proven-safe 20 bytes, so a page prints about twice as fast — and a
-    failed/dropped link falls back to 20 bytes.  A 182-byte burst is what
-    made the first print after power-on overrun the printer's RX buffer and
-    switch it off.
+    On the native iOS link the write payload is paced at a configurable
+    20–120 bytes (default 40 B): larger writes print faster, while 20 B is the
+    proven-safe fallback and a failed/dropped link drops back to it
+    automatically.  A 182-byte burst is what made the first print after
+    power-on overrun the printer's RX buffer and switch it off.
   - Classic SPP pages are paced at 512 B / 16 ms (≈32 KB/s): the previous
     8 ms burst could overrun a pocket printer's raster buffer, which showed
     up as one line printing and then the printer switching itself off

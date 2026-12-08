@@ -122,11 +122,12 @@ stack, not that the print buffer drained, and a full 576-dot page at
 - The native plugin resolves `writeWithoutResponse` immediately, so the
   app must pace the stream itself: 128 B / 6 ms on that path, or ~21 KB/s
   on the ACKed path.  The traffic is never answered with credit bytes.
-- On the native iOS link this app deliberately writes the raster at 40
-  bytes (double the 20-byte firmware-safe payload, roughly twice the page
-  rate).  A 182-byte ACKed burst overran the pocket printer's RX buffer and
-  reset the firmware on the first print after power-on; 40 bytes prints
-  reliably, and a dropped link steps back to 20.
+- On the native iOS link this app writes the raster at a configurable
+  payload (20 / 40 / 60 / 80 / 100 / 120 B, default 40 B).  Larger writes
+  roughly double the page rate per step; 20 B is the firmware-safe fallback
+  and a dropped link steps back to it.  A 182-byte ACKed burst overran the
+  pocket printer's RX buffer and reset the firmware on the first print after
+  power-on.
 - The link must stay up until the raster has drained. The app keeps the
   connection open through the feed/close segments; it does not disconnect
   after queueing the page.

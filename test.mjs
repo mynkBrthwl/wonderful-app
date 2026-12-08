@@ -1289,9 +1289,29 @@ try {
   shut._afterConnect();
   await new Promise(r => setTimeout(r, 2700));
   const shutCmd = shutBytes.find(b => b[0] === 0x10 && b[1] === 0xFF && b[2] === 0x12);
+  shut._stopBatteryPoll();
+  if (shut._shutTimer) { clearTimeout(shut._shutTimer); shut._shutTimer = null; }
   console.log(shutCmd && shutCmd[3] === 0 && shutCmd[4] === 30
     ? '✅ auto-shutdown timer is restored on connect (30 min)'
     : `❌ auto-shutdown not restored (${shutCmd ? [...shutCmd].join(' ') : 'missing'})`);
+
+  // The in-app print-speed setting selects the BLE write payload from
+  // 20 B up to 120 B.  It must clamp to that range and apply live.
+  const speed = new p.PrinterService();
+  speed.transport = 'ble';
+  speed._writeChar = {
+    properties: { writeWithoutResponse: true },
+    maxValueLength: 182
+  };
+  speed.setPrintSpeed(120);
+  const speedHigh = speed._bleChunkSize;
+  speed.setPrintSpeed(999);
+  const speedClampHigh = speed.printChunkBytes;
+  speed.setPrintSpeed(5);
+  const speedClampLow = speed.printChunkBytes;
+  console.log(speedHigh === 120 && speedClampHigh === 120 && speedClampLow === 20
+    ? '✅ print speed is configurable 20–120 B and clamped'
+    : `❌ print speed wrong (${speedHigh}/${speedClampHigh}/${speedClampLow})`);
 
   // ── Replies are observed, never answered ─────────────────
   //

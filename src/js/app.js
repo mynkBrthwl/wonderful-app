@@ -9,7 +9,7 @@ import {
   loadTemplates, saveTemplates, upsertTemplate, removeTemplate,
   newTemplateId, renderTemplate, PAPER, GLYPH_TYPES, DEFAULT_FONTS
 } from './templates.js';
-import { printer, PRINT_WIDTH_CHOICES, DEFAULT_PRINT_WIDTH, isCompactHeadPrinter, COMPACT_PRINT_WIDTH } from './printer.js';
+import { printer, PRINT_WIDTH_CHOICES, DEFAULT_PRINT_WIDTH, isCompactHeadPrinter, COMPACT_PRINT_WIDTH, PRINT_SPEED_CHOICES } from './printer.js';
 import {
   listHands, getHand, getActiveHandId, setActiveHandId, deleteHand,
   hasStoredHand, renameHand, exportHand, importHand, handCoverage,
@@ -141,6 +141,7 @@ function loadSettings() {
     labelWidthMm: 58,
     density: 2,
     printShading: 'auto',
+    printSpeedBytes: 40,
     cutPaper: false,
     opacity: 10,
     peakColor: '#C9A227',
@@ -165,6 +166,9 @@ function loadSettings() {
     // Older builds offered widths past the 2-inch head; bring them back.
     if (!PRINT_WIDTH_CHOICES.includes(Number(merged.printWidthDots))) {
       merged.printWidthDots = DEFAULT_PRINT_WIDTH;
+    }
+    if (!PRINT_SPEED_CHOICES.includes(Number(merged.printSpeedBytes))) {
+      merged.printSpeedBytes = 40;
     }
     return merged;
   } catch (_) { return defaults; }
@@ -717,6 +721,29 @@ function buildSettings() {
     h('div', { class: 'val' }, densityNames[s.density] || 'Medium')
   );
 
+  // Bluetooth write payload.  Bigger packets mean fewer GATT round-trips and
+  // a faster page, but a larger burst into the printer's RX buffer.  40 B is
+  // the default; step down to 20 B if a page ever cuts out.
+  const speedLabels = PRINT_SPEED_CHOICES.map(n => `${n} B`);
+  const speedRow = h('div', { class: 'set-row tappable', onclick: () => choose(
+    'Print speed', speedLabels,
+    `${Number(s.printSpeedBytes) || 40} B`,
+    v => {
+      const bytes = Math.round(Number(parseInt(v, 10)) || 40);
+      s.printSpeedBytes = bytes;
+      printer.setPrintSpeed(bytes);
+      persistSettings();
+      buildSettings();
+      toast(`Print speed: ${bytes} B per write`);
+    }
+  ) },
+    h('div', { class: 'grow' },
+      h('div', { class: 'name' }, 'Print speed'),
+      h('div', { class: 'hint', style: 'margin:2px 0 0' },
+        'iPhone/iPad Bluetooth write size — higher is faster. Step down if a page stops.')),
+    h('div', { class: 'val' }, `${Number(s.printSpeedBytes) || 40} B`)
+  );
+
   const fontRow = h('div', { class: 'set-row tappable', onclick: () => choose('Font', DEFAULT_FONTS, s.font, v => { s.font = v; persistSettings(); buildSettings(); }) },
     h('div', { class: 'grow' }, h('div', { class: 'name' }, 'Font')),
     h('div', { class: 'val' }, s.font)
@@ -812,7 +839,7 @@ function buildSettings() {
   );
 
   body.append(
-    group('Printer', [printerRow, widthRow, protocolRow, framingRow, shadingRow, densityRow, cutRow, shutdownRow]),
+    group('Printer', [printerRow, widthRow, protocolRow, framingRow, shadingRow, densityRow, speedRow, cutRow, shutdownRow]),
     group('Appearance', [fontRow, labelsRow]),
     group('Modes', modeRows),
     group('Black screen input', [swipeDelayRow, ...swipeModeRows]),
@@ -1632,6 +1659,7 @@ function boot() {
   printer.printShading = state.settings.printShading || 'auto';
   printer.cutPaper = state.settings.cutPaper === true;
   printer.autoShutMinutes = state.settings.autoShutMin;
+  printer.printChunkBytes = Number(state.settings.printSpeedBytes) || 40;
 
   // One listener for the whole app, so printer state is refreshed once.
   printer.on((ev, payload) => {

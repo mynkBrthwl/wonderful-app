@@ -153,6 +153,16 @@ export const BLE_SAFE_CHUNK = 20;
 export const BLE_NATIVE_CHUNK = 40;
 
 /**
+ * Payload sizes offered by the in-app "Print speed" setting.
+ *
+ * The print stream is sent in fixed-size BLE writes.  A larger payload means
+ * fewer GATT round-trips (faster pages) but a bigger burst into the printer's
+ * small RX buffer.  20 B is the proven-safe fallback and 120 B is still well
+ * below the 182-byte ATT MTU, so every step stays inside the negotiated link.
+ */
+export const PRINT_SPEED_CHOICES = [20, 40, 60, 80, 100, 120];
+
+/**
  * No-response payload and inter-chunk gap used by the reference
  * LuckPrinter driver (128 B / 6 ms over CoreBluetooth).  ACK-free writes
  * are what make a page print in seconds instead of tens of seconds, but
@@ -771,6 +781,9 @@ export class PrinterService extends Emitter {
     // shutdown and switch the printer off, so they are gated on this flag.
     this.isVendorPrinter = false;
     this.printWidthDots = DEFAULT_PRINT_WIDTH;
+    // BLE write payload, in bytes.  Larger is faster (fewer round-trips) but
+    // a bigger burst; the Settings "Print speed" row controls this.
+    this.printChunkBytes = BLE_NATIVE_CHUNK;
     this.protocol = 'escpos';          // 'escpos' | 'tspl'
     this.labelWidthMm = 58;
     // Cutting is opt-in.  A pocket printer has no cutter, and some firmware
@@ -1218,15 +1231,23 @@ export class PrinterService extends Emitter {
         Math.min(Number(writeChar.maxValueLength) || 512, BLE_MAX_CHUNK)
       );
 
+      // Payload chosen by the in-app "Print speed" setting, clamped to the
+      // characteristic's usable length so a low-MTU link can never receive
+      // more than it can take.
+      const wantedChunk = Math.max(BLE_SAFE_CHUNK, Math.min(
+        PRINT_SPEED_CHOICES[PRINT_SPEED_CHOICES.length - 1],
+        Number(this.printChunkBytes) || BLE_NATIVE_CHUNK
+      ));
+      const nativeChunk = Math.min(maxCharLength, wantedChunk);
+
       if (writeType === 'noresp') {
         if (!this._paceAdapted) {
           // Reference driver values (CoreBluetooth / Web Bluetooth):
           // 128-byte ACK-free writes with a 6 ms gap.  On the native iOS
-          // link the pocket firmware's RX buffer is much smaller, so it is
-          // driven at a small payload that still roughly doubles the old
-          // safe rate without overrunning the buffer.
+          // link the pocket firmware's RX buffer is smaller, so it is driven
+          // at the user-selected payload (40 B by default).
           this._bleChunkSize = this._isNative()
-            ? BLE_NATIVE_CHUNK
+            ? nativeChunk
             : Math.min(maxCharLength, BLE_NO_RESP_CHUNK);
           this._writeDelayMs = BLE_NO_RESP_DELAY;
         }
@@ -1234,11 +1255,10 @@ export class PrinterService extends Emitter {
         // With-response: an ATT ack only proves the packet reached the
         // printer's BLE stack, not that its raster buffer drained.  A
         // 182-byte stream made this printer cut power on the first job, so
-        // the native path uses 40 bytes: double the proven-safe 20-byte
-        // payload (about twice the page rate) and still far below the
-        // overrun size.
+        // the native path uses the configured payload (40 B by default):
+        // double the proven-safe 20 bytes, and capped at 120.
         this._bleChunkSize = this._isNative()
-          ? BLE_NATIVE_CHUNK
+          ? nativeChunk
           : maxCharLength;
         // The ACKed write already blocks until the packet is accepted, so
         // the explicit gap is only a guard against a firmware that acks
@@ -1972,6 +1992,27 @@ export class PrinterService extends Emitter {
         }
       } catch (_) {}
     }
+  }
+
+  /**
+   * Sets the BLE write payload from the Settings "Print speed" row.
+   * Applied immediately on a live link and used on the next connect.
+   * @param {number} bytes 20..120
+   */
+  setPrintSpeed(bytes) {
+    const n = Math.max(BLE_SAFE_CHUNK, Math.min(
+      PRINT_SPEED_CHOICES[PRINT_SPEED_CHOICES.length - 1],
+      Math.round(Number(bytes) || BLE_NATIVE_CHUNK)
+    ));
+    this.printChunkBytes = n;
+    if (this.transport === 'ble' && this._writeChar) {
+      const maxLen = Math.max(BLE_SAFE_CHUNK,
+        Math.min(Number(this._writeChar.maxValueLength) || 512, BLE_MAX_CHUNK));
+      this._bleChunkSize = Math.min(maxLen, n);
+      this._paceAdapted = true;
+    }
+    this.emit('state', this.snapshot());
+    return n;
   }
 
   setShutTime(minutes) {
