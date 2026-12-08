@@ -1040,31 +1040,28 @@ try {
     ? '✅ unknown printers get a bare ESC/POS page (no 10 FF shutdown bytes)'
     : '❌ unknown printer still receives the vendor job wrapper');
 
-  // A tall, dense page is sent as several raster bands.  The pauses between
-  // them are what stop a large-font page from drawing more current than the
-  // printer's battery can sustain (which powered the printer off partway).
-  const banded = makePrinter(120);
-  const bandWrites = [];
-  banded.svc._writeChar.writeValueWithoutResponse = async (bytes) => {
-    bandWrites.push(Uint8Array.from(bytes));
+  // A page is one raster command.  Splitting it into bands made the motor
+  // stop and restart every few millimetres and printed as fragments/gaps.
+  const whole = makePrinter(120);
+  const wholeWrites = [];
+  whole.svc._writeChar.writeValueWithoutResponse = async (bytes) => {
+    wholeWrites.push(Uint8Array.from(bytes));
   };
-  banded.svc.printImage(blank(576, 300));
-  await idle(banded.svc);
-  const bandJob = new Uint8Array(bandWrites.reduce((a, w) => a + w.length, 0));
-  let bo = 0;
-  for (const w of bandWrites) { bandJob.set(w, bo); bo += w.length; }
+  whole.svc.printImage(blank(576, 300));
+  await idle(whole.svc);
+  const wholeJob = new Uint8Array(wholeWrites.reduce((a, w) => a + w.length, 0));
+  let wo = 0;
+  for (const w of wholeWrites) { wholeJob.set(w, wo); wo += w.length; }
   let rasterHeaders = 0;
-  for (let i = 0; i + 4 <= bandJob.length; i++) {
-    if (bandJob[i] === 0x1D && bandJob[i + 1] === 0x76 &&
-        bandJob[i + 2] === 0x30 && bandJob[i + 3] === 0x00) rasterHeaders++;
+  for (let i = 0; i + 4 <= wholeJob.length; i++) {
+    if (wholeJob[i] === 0x1D && wholeJob[i + 1] === 0x76 &&
+        wholeJob[i + 2] === 0x30 && wholeJob[i + 3] === 0x00) rasterHeaders++;
   }
-  const expectedBands = Math.ceil(300 / p.RASTER_BAND_ROWS);
-  const feedCount = (bandJob.reduce((n, b, i) =>
-    n + (b === 0x1B && bandJob[i + 1] === 0x4A ? 1 : 0), 0));
-  console.log(p.RASTER_BAND_ROWS === 48 && p.RASTER_BAND_GAP >= 80 &&
-      rasterHeaders === expectedBands && feedCount === 1
-    ? `✅ dense pages are split into ${rasterHeaders} paced raster bands`
-    : `❌ raster banding wrong (${rasterHeaders} headers, feed=${feedCount})`);
+  const feedCount = (wholeJob.reduce((n, b, i) =>
+    n + (b === 0x1B && wholeJob[i + 1] === 0x4A ? 1 : 0), 0));
+  console.log(rasterHeaders === 1 && feedCount === 1
+    ? '✅ a page is sent as one continuous raster (no fragment bands)'
+    : `❌ raster framing wrong (${rasterHeaders} headers, feed=${feedCount})`);
 
   // The Settings override must be able to force either framing.
   const frameSvc = new p.PrinterService();
@@ -1132,8 +1129,8 @@ try {
     ? '✅ generic 58 mm families are driven at the 384-dot head'
     : '❌ generic 58 mm printer names are not detected');
 
-  // A printer whose name matches no table at all must still default to the
-  // safe 384-dot width: the 576-dot default overruns a generic 58 mm buffer.
+  // An unrecognised 2-inch printer must keep the full 576-dot page.  Falling
+  // back to 384 made the printed text visibly small.
   const unknownName = makePrinter(120);
   unknownName.svc.deviceName = 'M02';
   unknownName.svc.printWidthDots = 576;
@@ -1147,31 +1144,9 @@ try {
   let uo = 0;
   for (const w of unknownBytes) { unknownJob.set(w, uo); uo += w.length; }
   const ubpr = unknownJob.length > 5 ? (unknownJob[4] | (unknownJob[5] << 8)) : 0;
-  console.log(ubpr === 48
-    ? '✅ an unknown printer name defaults to the 384-dot head'
+  console.log(ubpr === 72
+    ? '✅ an unknown printer keeps the full 576-dot page (no tiny font)'
     : `❌ unknown printer width wrong (${ubpr * 8} dots)`);
-
-  // After a failed job the next print uses the conservative profile.
-  const safe = makePrinter(120);
-  safe.svc.deviceName = 'SEZNIK NEXA POCKET';
-  safe.svc.isVendorPrinter = true;
-  safe.svc.printWidthDots = 576;
-  safe.svc._safeNextPrint = true;
-  const safeBytes = [];
-  safe.svc._writeChar.writeValueWithoutResponse = async (bytes) => {
-    safeBytes.push(Uint8Array.from(bytes));
-  };
-  safe.svc.printImage(blank(576, 60));
-  await idle(safe.svc);
-  const safeJob = new Uint8Array(safeBytes.reduce((a, w) => a + w.length, 0));
-  let sfo = 0;
-  for (const w of safeBytes) { safeJob.set(w, sfo); sfo += w.length; }
-  const safeBpr = safeJob.length > 26 ? (safeJob[25] | (safeJob[26] << 8)) : 0;
-  console.log(safeBpr === 48 && safeJob[20] === 0 &&
-      safe.svc._bleChunkSize <= 128 && safe.svc._writeDelayMs >= 20
-    ? '✅ a failed job retries at 384 dots, light density and slower writes'
-    : `❌ safe retry profile wrong (${safeBpr * 8} dots, density ${safeJob[20]}, ` +
-      `${safe.svc._bleChunkSize} B/${safe.svc._writeDelayMs} ms)`);
 
   // ── Vendor job framing ───────────────────────────────────
   //
@@ -1360,6 +1335,31 @@ try {
   console.log(battConstOk && battSvc.batteryPercent === 0x52
     ? '✅ standard 180F battery level is read without vendor bytes'
     : `❌ standard battery service missing (${battSvc.batteryPercent})`);
+
+  // Some rebrands answer the battery query with the full command echoed back
+  // (`10 FF 50 F1 <pct>`) instead of the bare `02 <pct>`.  While a query is
+  // in flight the trailing percentage must still be recognised.
+  const prefixed = new p.PrinterService();
+  prefixed.isVendorPrinter = true;
+  prefixed._batteryPending = true;
+  prefixed._batteryAskedAt = Date.now();
+  prefixed._onVendorData(new DataView(new Uint8Array([0x10, 0xFF, 0x50, 0xF1, 0x4B]).buffer));
+  // A status reply (`01 <flags>`) must never be read as a level.
+  prefixed._onVendorData(new DataView(new Uint8Array([0x01, 0x0B]).buffer));
+  console.log(prefixed.batteryPercent === 0x4B
+    ? '✅ a prefixed battery reply is decoded (and status flags are not)'
+    : `❌ prefixed battery reply not decoded (${prefixed.batteryPercent})`);
+
+  // A query that gets no reply must stop saying "Querying…" after a timeout.
+  const quiet = new p.PrinterService();
+  quiet.isVendorPrinter = true;
+  quiet.state = 'connected';
+  quiet._markBatteryPending();
+  const pendingWasSet = quiet.batteryPending === true;
+  await new Promise(r => setTimeout(r, 4200));
+  console.log(pendingWasSet && quiet.batteryPending === false
+    ? '✅ a silent battery query stops showing "Querying…"'
+    : '❌ battery query stays pending forever');
 
   const modesSrc = await (await import('node:fs/promises'))
     .readFile('./src/js/modes.js', 'utf8');

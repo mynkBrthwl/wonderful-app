@@ -121,27 +121,6 @@ export function isCompactHeadPrinter(name = '') {
   return COMPACT_HEAD_NAMES.some(p => up.includes(p));
 }
 
-/**
- * Printers known to have a 576-dot (or wider) head.
- *
- * The default setting is 576 dots, but an unknown 58 mm pocket printer has a
- * 384-dot line buffer.  Sending it a 576-dot raster overruns that buffer and
- * the firmware resets — seen as a short motor buzz followed by the printer
- * switching itself off.  Only positively identified wide-head families are
- * allowed to keep the 576-dot default; everything else is driven at 384.
- */
-export const WIDE_HEAD_NAMES = [
-  'SEZNIK', 'NEXA',
-  // 80 mm / 576-dot rebrands of the reference hardware.
-  'A80', 'L80', 'L90', '80MM', '80 MM', '80-M'
-];
-
-/** True when the advertised name is a known 576-dot (2-inch/80 mm) head. */
-export function isWideHeadPrinter(name = '') {
-  const up = String(name).toUpperCase();
-  return WIDE_HEAD_NAMES.some(p => up.includes(p));
-}
-
 /** Raster threshold used when dithering is disabled. */
 const RASTER_THRESHOLD = 150;
 
@@ -203,20 +182,6 @@ export const JOB_GAPS = {
   feed: 300,
   stop: 1000
 };
-
-/**
- * Raster band size and the short pause after each band.
- *
- * Thermal heads heat thousands of dots at once, and a page that is dense
- * with ink (large text uses many more black dots per row) draws far more
- * current than the battery can sustain for a full uninterrupted page.  The
- * printer's protection then cuts the motor and the firmware reboots — seen
- * as "it prints part of the page, then switches off".  Splitting the page
- * into bands with a short recovery pause keeps the average current inside
- * the battery's limit while printing the same pixels.
- */
-export const RASTER_BAND_ROWS = 48;
-export const RASTER_BAND_GAP = 100;
 
 /**
  * Chooses the GATT write type for a link.
@@ -516,59 +481,6 @@ export function escposRaster(img, opts = {}) {
     out[p++] = 0x1D; out[p++] = 0x56; out[p++] = 66; out[p++] = 3; // GS V 66 3
   }
   return out.subarray(0, p);
-}
-
-/**
- * Splits a tall page into several GS v 0 raster commands.
- *
- * Each band is a normal ESC/POS bitmap; the printer prints them
- * consecutively, so the page looks identical.  The caller inserts a short
- * pause between bands (RASTER_BAND_GAP), which is what keeps a dense,
- * large-font page from drawing more current than the battery can supply.
- *
- * @param {{width:number,height:number,data:Uint8ClampedArray}} img
- * @param {object} [opts] escposRaster() options (feed is forced off)
- * @param {number} [bandRows]
- * @returns {Uint8Array[]}
- */
-export function escposRasterBands(img, opts = {}, bandRows = RASTER_BAND_ROWS) {
-  const rows = Math.max(8, Math.round(Number(bandRows) || RASTER_BAND_ROWS));
-  const o = { ...(typeof opts === 'number' ? { threshold: opts } : opts), feed: false };
-  if (!(img?.height > rows)) return [escposRaster(img, o)];
-
-  const bands = [];
-  const rowBytes = img.width * 4;
-  for (let y = 0; y < img.height; y += rows) {
-    const h = Math.min(rows, img.height - y);
-    const data = new Uint8ClampedArray(h * rowBytes);
-    data.set(img.data.subarray(y * rowBytes, (y + h) * rowBytes));
-    bands.push(escposRaster({ width: img.width, height: h, data }, o));
-  }
-  return bands;
-}
-
-/**
- * Per-band recovery pause for a page.
- *
- * A band that contains a lot of black dots (large, bold handwriting) heats
- * far more than a sparse one, so it gets a longer pause before the next
- * band.  This keeps the average current low without slowing down pages that
- * do not need it.
- *
- * @param {{width:number,height:number,data:Uint8ClampedArray}} img
- * @param {number} bandRows
- * @returns {number[]} one gap (ms) per band except the last
- */
-export function bandRecoveryGaps(img, bandRows = RASTER_BAND_ROWS) {
-  const rows = Math.max(8, Math.round(Number(bandRows) || RASTER_BAND_ROWS));
-  const gaps = [];
-  for (let y = 0; y < img.height; y += rows) {
-    const endY = Math.min(img.height, y + rows);
-    const coverage = inkCoverage(img, y, endY);
-    // 0 % ink → short pause, 50 %+ ink → long pause (200 ms).
-    gaps.push(RASTER_BAND_GAP + Math.round(Math.min(1, coverage / 0.5) * 200));
-  }
-  return gaps;
 }
 
 /**
@@ -885,10 +797,15 @@ export class PrinterService extends Emitter {
     // during discovery.  They are re-read by the battery poll, so a level
     // that failed to arrive on the first attempt still reaches the UI.
     this._batteryChars = [];
-    // Set after a failed job.  The next print runs with a conservative
-    // profile (384 dots, light density, smaller bands, slower writes), which
-    // is what lets a printer that cut out on a dense page still print.
-    this._safeNextPrint = false;
+    // Readable vendor characteristics that might return the battery reply
+    // when the firmware answers a read rather than a notification.
+    this._probeChars = [];
+    // True while a vendor battery query is waiting for its reply.  The UI
+    // shows "Querying…" during that window and "Not available" afterwards,
+    // instead of waiting forever.
+    this._batteryPending = false;
+    this._batteryAskedAt = 0;
+    this._batteryPendingTimer = null;
     this._port = null;
     this._writer = null;
     this._reader = null;
@@ -971,14 +888,18 @@ export class PrinterService extends Emitter {
     this._setState('connecting', 'Scanning for printers…');
     let request;
     if (opts.acceptAll) {
-      request = { acceptAllDevices: true, optionalServices: [BLE_SERVICE] };
+      request = {
+        acceptAllDevices: true,
+        optionalServices: [BLE_SERVICE, BLE_BATTERY_SERVICE]
+      };
     } else {
       request = {
         filters: opts.filters || [
           { services: [BLE_SERVICE] },
+          { services: [BLE_BATTERY_SERVICE] },
           ...BLE_NAME_PREFIXES.map(p => ({ namePrefix: p }))
         ],
-        optionalServices: [BLE_SERVICE]
+        optionalServices: [BLE_SERVICE, BLE_BATTERY_SERVICE]
       };
     }
     const device = await navigator.bluetooth.requestDevice(request);
@@ -1051,11 +972,10 @@ export class PrinterService extends Emitter {
       this._jobOffset = 0;
       this.batteryPercent = -1;
       this._batteryChars = [];
-      // A drop mid-transfer means the link could not keep up: slow down and
-      // use the conservative print profile on the next attempt.
+      this._probeChars = [];
+      // A drop mid-transfer means the link could not keep up: slow down.
       if (this._pumping) {
         this._degradePacing();
-        this._safeNextPrint = true;
         this._lastPrintKey = '';
         this._lastPrintSig = null;
       }
@@ -1079,6 +999,7 @@ export class PrinterService extends Emitter {
     this._jobOffset = 0;
     this._jobGap = 0;
     this._batteryChars = [];
+    this._probeChars = [];
   }
 
   /**
@@ -1161,6 +1082,9 @@ export class PrinterService extends Emitter {
       for (const service of services) {
         if (!service || seen.has(service.uuid)) continue;
         seen.add(service.uuid);
+        const serviceUuid = String(service.uuid || '').toLowerCase();
+        const inVendorService = serviceUuid === BLE_SERVICE ||
+          serviceUuid === '0000ff00' || serviceUuid === 'ff00';
         const characteristics = await characteristicsOf(service);
         for (const ch of characteristics) {
           // Guard against sparsely-filled discovery results.
@@ -1189,13 +1113,30 @@ export class PrinterService extends Emitter {
             // the characteristic supports notifications.
             await this._readBatteryCharacteristic(ch, props);
           }
-          if ((props.notify || props.indicate) &&
-              (uuid === BLE_NOTIFY_A || uuid === BLE_NOTIFY_B ||
-               uuid === '0000ff01' || uuid === 'ff01')) {
+          if (inVendorService && props.read && !writable && !isBatteryLevel &&
+              !this._probeChars.includes(ch)) {
+            // Keep readable non-write handles: some firmware answers the
+            // battery query with a read instead of a notification.
+            if (this._probeChars.length < 4) this._probeChars.push(ch);
+          }
+          if (!isBatteryLevel && inVendorService && (props.notify || props.indicate)) {
+            // Subscribe to *every* notifying characteristic, not just
+            // ff01/ff03.  Some firmwares emit the battery/status reply on a
+            // different handle, and a missed subscription was why the UI sat
+            // on "Querying…" forever.  Values are routed by meaning below.
             try {
               await ch.startNotifications();
-              ch.addEventListener('characteristicvaluechanged',
-                (e) => this._onVendorData(e.target.value));
+              ch.addEventListener('characteristicvaluechanged', (e) => {
+                const value = e.target.value;
+                if (isBatteryLevel) {
+                  const len = value?.byteLength ?? value?.length ?? 0;
+                  if (len >= 1) {
+                    this._setBattery(value.getUint8 ? value.getUint8(0) : value[0]);
+                  }
+                } else {
+                  this._onVendorData(value);
+                }
+              });
             } catch (_) {}
           }
         }
@@ -1267,18 +1208,29 @@ export class PrinterService extends Emitter {
       if (writeType === 'noresp') {
         if (!this._paceAdapted) {
           // Reference driver values (CoreBluetooth / Web Bluetooth):
-          // 128-byte ACK-free writes with a 6 ms gap.  The old 20-byte cap
-          // made every page ~3,000 round-trips; 128 B with pacing is both
-          // fast and inside the firmware's RX buffer.
-          this._bleChunkSize = Math.min(maxCharLength, BLE_NO_RESP_CHUNK);
+          // 128-byte ACK-free writes with a 6 ms gap.  On the native iOS
+          // link the pocket firmware's RX buffer is much smaller, so it is
+          // driven at the safe 20-byte payload; the first print used to
+          // overrun it and reset the printer.
+          this._bleChunkSize = this._isNative()
+            ? BLE_SAFE_CHUNK
+            : Math.min(maxCharLength, BLE_NO_RESP_CHUNK);
           this._writeDelayMs = BLE_NO_RESP_DELAY;
         }
       } else {
-        // With-response: the link layer ACKs every packet, so the full
-        // negotiated MTU is safe.  The gap is still required: it caps the
-        // feed rate to the printer's raster buffer, not to the BLE stack.
-        this._bleChunkSize = maxCharLength;
-        this._writeDelayMs = BLE_ACK_DELAY;
+        // With-response: an ATT ack only proves the packet reached the
+        // printer's BLE stack, not that its raster buffer drained.  The
+        // native iOS path therefore uses the firmware-safe 20-byte payload;
+        // a 182-byte stream made this printer cut power on the first job and
+        // only succeed after the link had been degraded to 20 bytes.
+        this._bleChunkSize = this._isNative()
+          ? BLE_SAFE_CHUNK
+          : maxCharLength;
+        // The ACKed write already blocks until the packet is accepted, so
+        // the explicit gap is only a guard against a firmware that acks
+        // faster than it drains.  4 ms keeps the page from crawling without
+        // letting the RX buffer overrun.
+        this._writeDelayMs = this._isNative() ? 4 : BLE_ACK_DELAY;
       }
 
       this._reconnectAttempts = 0;
@@ -1327,6 +1279,9 @@ export class PrinterService extends Emitter {
   /** True when a standard 180F battery characteristic was discovered. */
   get hasBatterySource() { return this._batteryChars.length > 0; }
 
+  /** True while a vendor battery query is waiting for its reply. */
+  get batteryPending() { return this._batteryPending === true; }
+
   /**
    * Polls every available battery source while connected so the UI shows a
    * level.  The vendor query is still gated on the printer name; the
@@ -1355,6 +1310,11 @@ export class PrinterService extends Emitter {
       for (const t of this._batteryTimers) clearTimeout(t);
       this._batteryTimers = null;
     }
+    if (this._batteryPendingTimer) {
+      clearTimeout(this._batteryPendingTimer);
+      this._batteryPendingTimer = null;
+    }
+    this._batteryPending = false;
   }
 
   /* ── Classic Bluetooth SPP (Android native, fast path) ── */
@@ -1534,6 +1494,7 @@ export class PrinterService extends Emitter {
   async refreshBattery() {
     if (!this.connected) return false;
     let available = false;
+    if (this.batteryPercent < 0) this._markBatteryPending();
     if (this.isVendorPrinter) {
       this.queryBattery();
       available = true;
@@ -1561,8 +1522,13 @@ export class PrinterService extends Emitter {
     // Web Bluetooth delivers a DataView here, the serial reader a Uint8Array.
     const len = data.byteLength ?? data.length;
     if (!len) return;
-    const first = data.getUint8 ? data.getUint8(0) : (data[0] & 0xFF);
+    const bytes = new Uint8Array(len);
+    for (let i = 0; i < len; i++) {
+      bytes[i] = data.getUint8 ? data.getUint8(i) : (data[i] & 0xFF);
+    }
     if (!this.isVendorPrinter) return;
+    const first = bytes[0];
+
     // Continuation of a battery reply whose 0x02 header arrived alone.
     if (this._awaitBatteryValue) {
       this._awaitBatteryValue = false;
@@ -1574,15 +1540,31 @@ export class PrinterService extends Emitter {
     // 0xAA / "OK" is the job-close acknowledgement.  There is nothing to
     // send back; it only confirms the page was accepted.
     if (first === 0xAA) return;
-    // Battery reply: 02 <percent> (and some firmware pads it to 3 bytes).
-    // The percentage is the byte after 0x02, not the last byte, so a padding
-    // byte cannot be mistaken for 100 %.
-    if (first === 0x02) {
-      if (len >= 2) {
-        this._setBattery(data.getUint8 ? data.getUint8(1) : (data[1] & 0xFF));
-      } else {
-        this._awaitBatteryValue = true;
+
+    // Battery replies are not framed identically by every firmware.  The
+    // common one is `02 <percent>`, but rebrands answer `10 FF 50 F1 <pct>`
+    // or a single raw byte.  While a query is in flight, take the first
+    // plausible percentage after a 0x02 marker, then fall back to the last
+    // byte of a short vendor reply.  A status reply (`01 <flags>`) is
+    // explicitly excluded so its bit flags are never read as a percentage.
+    const batteryWindow = this._batteryPending &&
+      Date.now() - this._batteryAskedAt < 5000;
+    if (first === 0x02 || (batteryWindow && bytes.indexOf(0x02) >= 0)) {
+      const marker = first === 0x02 ? 0 : bytes.indexOf(0x02);
+      for (let i = marker + 1; i < len; i++) {
+        if (bytes[i] === 0x02) continue;
+        if (bytes[i] <= 100) {
+          this._setBattery(bytes[i]);
+          return;
+        }
       }
+      if (len === 1) this._awaitBatteryValue = true;
+      return;
+    }
+    if (batteryWindow && first !== 0x01 && len <= 8) {
+      // `10 FF 50 F1 <pct>` / `10 FF 50 <pct>`, or one raw percentage byte.
+      const last = bytes[len - 1];
+      if (last <= 100) this._setBattery(last);
     }
   }
 
@@ -1590,6 +1572,11 @@ export class PrinterService extends Emitter {
   _setBattery(pct) {
     const n = Math.round(Number(pct));
     if (!Number.isFinite(n) || n < 0 || n > 100) return;
+    this._batteryPending = false;
+    if (this._batteryPendingTimer) {
+      clearTimeout(this._batteryPendingTimer);
+      this._batteryPendingTimer = null;
+    }
     if (n === this.batteryPercent) return;
     this.batteryPercent = n;
     this.emit('battery', n);
@@ -1710,7 +1697,6 @@ export class PrinterService extends Emitter {
       this._lastPrintKey = '';
       this._lastPrintSig = null;
       this._lastPrintAt = 0;
-      this._safeNextPrint = true;
       this._degradePacing();
       this._setState('disconnected', `Write failed: ${err.message}`);
       this.emit('error', err.message);
@@ -1766,7 +1752,7 @@ export class PrinterService extends Emitter {
    * Sending density before the job is enabled leaves some firmware with a
    * stale head setting and a job that starts in the wrong mode.
    */
-  _frameSegments(page, { feedDots = 0, bandGaps = null, density = null } = {}) {
+  _frameSegments(page, { feedDots = 0, density = null } = {}) {
     const vendor = this.usesVendorJob();
     const segments = [];
     if (vendor) {
@@ -1777,20 +1763,15 @@ export class PrinterService extends Emitter {
         gap: JOB_GAPS.density
       });
     }
-    // A page may arrive as one bitmap or as several bands (dense pages are
-    // split so the head can cool between them).  Only the last band waits
-    // the full raster drain; the others get their recovery gap.
-    const pages = Array.isArray(page) ? page : [page];
-    pages.forEach((bytes, i) => {
-      if (!bytes?.length) return;
-      const last = i === pages.length - 1;
+    // The whole page is one GS v 0 raster.  Only one command is sent, so the
+    // motor never has to stop and restart in the middle of the image (which
+    // is what printed as fragments/gaps).
+    if (page?.length) {
       segments.push({
-        bytes,
-        gap: last
-          ? (vendor && feedDots > 0 ? JOB_GAPS.raster : 0)
-          : (bandGaps?.[i] ?? RASTER_BAND_GAP)
+        bytes: page,
+        gap: vendor && feedDots > 0 ? JOB_GAPS.raster : 0
       });
-    });
+    }
     if (feedDots > 0) {
       segments.push({ bytes: paperFeed(feedDots), gap: JOB_GAPS.feed });
     }
@@ -1815,34 +1796,16 @@ export class PrinterService extends Emitter {
    */
   printImage(img, meta = {}) {
     if (!this.connected) { this.emit('error', 'Printer not connected'); return false; }
-    // Never run past the 2-inch head, even if an older setting was saved.
-    // Known 203 dpi pocket printers are additionally capped at 384 dots:
-    // a 576-dot raster overruns their line buffer and makes the firmware
-    // reset (which looks like the printer switching itself off).
-    // Anything with a 304 dpi / 2-inch head keeps a 576-dot floor: a stale
-    // 384-dot setting from earlier builds printed every page two-thirds
-    // wide, which read as "the print is too small".
+    // Known 203 dpi pocket printers are capped at 384 dots (their line
+    // buffer is 48 bytes/row).  Every other printer keeps the configured
+    // width with a 576-dot floor: a 384-dot fallback here printed the page
+    // two-thirds wide on a 2-inch / 304 dpi head, which read as "the font
+    // is small".  The 608-dot maximum still protects the head.
     const compact = isCompactHeadPrinter(this.deviceName);
-    const wideHead = isWideHeadPrinter(this.deviceName);
-    const safe = this._safeNextPrint === true;
-    let requested = Number(this.printWidthDots) || DEFAULT_PRINT_WIDTH;
-    // A name we do not positively recognise is usually a 58 mm / 384-dot
-    // pocket printer.  The 576-dot default overruns its line buffer, which
-    // resets the firmware the instant printing starts, so fall back to 384
-    // unless the user has explicitly picked another width.
-    if (!compact && !wideHead && this.deviceName &&
-        requested === DEFAULT_PRINT_WIDTH) {
-      requested = COMPACT_PRINT_WIDTH;
-    }
     const headMax = compact ? COMPACT_PRINT_WIDTH : MAX_PRINT_WIDTH;
-    // Only a known wide-head printer keeps a 576-dot floor (that protects a
-    // stale 384-dot setting on a 304 dpi machine).  Unknown printers honour
-    // the configured width, so 384 is actually usable on a 58 mm head.
-    const widthFloor = compact ? 320 : (wideHead ? DEFAULT_PRINT_WIDTH : 320);
-    let width = Math.min(headMax, Math.max(widthFloor, requested));
-    // A printer that just cut out mid-job gets the smallest supported page
-    // next time.  384 dots is inside every pocket head's line buffer.
-    if (safe) width = Math.min(width, COMPACT_PRINT_WIDTH);
+    const widthFloor = compact ? 320 : DEFAULT_PRINT_WIDTH;
+    const width = Math.min(headMax,
+      Math.max(widthFloor, Number(this.printWidthDots) || DEFAULT_PRINT_WIDTH));
 
     // Resample the high-resolution (3×) page down to the exact head width.
     // The box filter here is what turns supersampled strokes into clean
@@ -1866,32 +1829,16 @@ export class PrinterService extends Emitter {
     // TSPL is a label language, not an ESC/POS raster, so it never travels
     // inside the vendor job wrapper.
     const isTspl = this.protocol === 'tspl';
-    // ESC/POS pages are split into bands with a short pause between them.
-    // A dense page (large handwriting is much denser than small text) draws
-    // a lot of current, and an uninterrupted run makes the printer's
-    // protection cut out partway down the page.  TSPL labels stay whole.
-    // After a failure, use shorter bands so the head gets more cool-down
-    // pauses while the average current is at its highest (the first rows).
-    const bandRows = safe ? 24 : RASTER_BAND_ROWS;
-    const bands = isTspl ? null
-      : escposRasterBands(source, { ...halftone, feed: false }, bandRows);
-    const bandGaps = bands && bands.length > 1
-      ? bandRecoveryGaps(source, bandRows).map(g => g + (safe ? 200 : 0))
-      : null;
+    // One raster command per page.  Splitting the page into bands made the
+    // motor stop and restart every few millimetres, which printed as
+    // fragments/gaps on the target hardware.  The 20-byte native write pace
+    // keeps the printer's RX buffer from overrunning, which was the real
+    // cause of the first-print shutdown.
+    const page = isTspl ? null : escposRaster(source, { ...halftone, feed: false });
     // A page that is mostly ink (large handwriting) must not also be burned
     // at the Dark setting: that combination is what trips the printer's
-    // over-current protection partway down the page.  Safe mode always
-    // prints light — a faint page is better than one that switches the
-    // printer off.
-    const density = safe ? 0 : safeDensity(this.density, inkCoverage(source));
-
-    if (safe) {
-      // Slower, smaller writes on the retry: an overflowed RX buffer is the
-      // other way a cheap BLE printer resets mid-page.
-      this._bleChunkSize = Math.min(
-        Number(this._bleChunkSize) || BLE_NO_RESP_CHUNK, BLE_NO_RESP_CHUNK);
-      this._writeDelayMs = Math.max(Number(this._writeDelayMs) || 0, 20);
-    }
+    // over-current protection partway down the page.
+    const density = safeDensity(this.density, inkCoverage(source));
 
     // iOS/Bluefy can fire the same print twice.  A caller-supplied key
     // (template + values + hand settings) catches that reliably even when
@@ -1920,10 +1867,9 @@ export class PrinterService extends Emitter {
     // Known vendor firmware needs the job wrapper (job open, wake, density,
     // job close); a standard ESC/POS printer gets a bare page.  The feed is
     // its own segment, after the raster has had time to drain.
-    this._safeNextPrint = false;
     return this.sendSegments(isTspl
       ? [{ bytes: tsplBitmap(source, this.labelWidthMm, halftone) }]
-      : this._frameSegments(bands, { feedDots: PRINT_FEED_DOTS, bandGaps, density }));
+      : this._frameSegments(page, { feedDots: PRINT_FEED_DOTS, density }));
   }
 
   /** Prints a canvas (template preview, drawing, photo) at head width. */
@@ -1954,7 +1900,52 @@ export class PrinterService extends Emitter {
    * speak the `10 FF` protocol.  Writing them to an unknown printer can
    * switch it off, so the app never sends them speculatively.
    */
-  queryBattery() { if (!this.isVendorPrinter) return false; return this.send(batteryQuery()); }
+  queryBattery() {
+    if (!this.isVendorPrinter) return false;
+    if (this.batteryPercent < 0) this._markBatteryPending();
+    return this.send(batteryQuery());
+  }
+
+  /**
+   * Marks a vendor battery query as in flight.  If no reply arrives within
+   * four seconds the UI stops saying "Querying…" and reports that the
+   * printer does not return a level; the minute-long poll still retries.
+   */
+  _markBatteryPending() {
+    this._batteryPending = true;
+    this._batteryAskedAt = Date.now();
+    this.emit('state', this.snapshot());
+    if (this._batteryPendingTimer) clearTimeout(this._batteryPendingTimer);
+    // A notification is the normal reply path, but some firmware answers a
+    // read on its status handle instead.  Probe once, shortly after the
+    // query, before giving up on the level.
+    setTimeout(() => { this._probeVendorReads(); }, 800);
+    this._batteryPendingTimer = setTimeout(() => {
+      this._batteryPendingTimer = null;
+      if (this.connected && this.batteryPercent < 0) {
+        this._batteryPending = false;
+        this.emit('state', this.snapshot());
+      }
+    }, 4000);
+  }
+  /**
+   * Tries reading the vendor status handles while a battery query is
+   * pending.  Harmless when they do not exist: every read is guarded and the
+   * response is parsed by the same reply handler as a notification.
+   */
+  async _probeVendorReads() {
+    if (!this.connected || !this._batteryPending || this.batteryPercent >= 0) return;
+    for (const ch of this._probeChars || []) {
+      try {
+        const value = await ch.readValue?.();
+        if (value && (value.byteLength ?? value.length) >= 1) {
+          this._onVendorData(value);
+          if (this.batteryPercent >= 0) return;
+        }
+      } catch (_) {}
+    }
+  }
+
   setShutTime(minutes) {
     if (!this.isVendorPrinter) return false;
     const m = Math.max(0, Math.min(255, Math.round(Number(minutes) || 0)));
@@ -2002,6 +1993,8 @@ export class PrinterService extends Emitter {
       connected: this.connected,
       deviceName: this.deviceName,
       batteryPercent: this.batteryPercent,
+      batteryPending: this.batteryPending,
+      hasBatterySource: this.hasBatterySource,
       transport: this.transport,
       isVendorPrinter: this.isVendorPrinter,
       printWidthDots: this.printWidthDots,

@@ -109,7 +109,7 @@ stack, not that the print buffer drained, and a full 576-dot page at
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| 30–60 s per page on iPhone | every BLE write was capped at 20 B, so a page took ~3,000 round-trips | use the negotiated MTU (182 B ACKed) or the reference 128 B / 6 ms no-response pacing |
+| 30–60 s per page on iPhone | every BLE write was capped at 20 B, so a page took ~3,000 round-trips | use the negotiated MTU (182 B ACKed) or the reference 128 B / 6 ms no-response pacing — **except** on this app's native iOS link, where the firmware's RX buffer reset on 182 B bursts; there the 20 B payload is kept deliberately (see below) |
 | printer powers off after a few lines | raster pushed at ~90 KB/s; ATT acks only prove the BLE stack received each packet, so the print buffer overran and the firmware reset | ACKed writes paced at the reference ~21 KB/s (182 B / 10 ms) |
 | nothing prints, printer stays on | bare raster sent outside the vendor job, or the stop/feed raced the raster | vendor framing for LuckPrinter families; explicit raster → drain → feed → close order |
 | unknown printers powered off on connect | `10 FF` commands sent by name guess to firmware that reads them as shutdown | `10 FF` controls only for known families; standard ESC/POS page otherwise; Settings override |
@@ -122,6 +122,10 @@ stack, not that the print buffer drained, and a full 576-dot page at
 - The native plugin resolves `writeWithoutResponse` immediately, so the
   app must pace the stream itself: 128 B / 6 ms on that path, or ~21 KB/s
   on the ACKed path.  The traffic is never answered with credit bytes.
+- On the native iOS link this app deliberately writes the raster at the
+  20-byte firmware-safe payload.  A 182-byte ACKed burst overran the pocket
+  printer's RX buffer and reset the firmware on the first print after
+  power-on; a 20-byte stream prints every page from the first attempt.
 - The link must stay up until the raster has drained. The app keeps the
   connection open through the feed/close segments; it does not disconnect
   after queueing the page.

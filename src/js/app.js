@@ -9,7 +9,7 @@ import {
   loadTemplates, saveTemplates, upsertTemplate, removeTemplate,
   newTemplateId, renderTemplate, PAPER, GLYPH_TYPES, DEFAULT_FONTS
 } from './templates.js';
-import { printer, PRINT_WIDTH_CHOICES, DEFAULT_PRINT_WIDTH, isCompactHeadPrinter, isWideHeadPrinter, COMPACT_PRINT_WIDTH } from './printer.js';
+import { printer, PRINT_WIDTH_CHOICES, DEFAULT_PRINT_WIDTH, isCompactHeadPrinter, COMPACT_PRINT_WIDTH } from './printer.js';
 import {
   listHands, getHand, getActiveHandId, setActiveHandId, deleteHand,
   hasStoredHand, renameHand, exportHand, importHand, handCoverage,
@@ -633,16 +633,11 @@ function buildSettings() {
   // Print width.  A 203 dpi pocket printer has a 384-dot head; sending a
   // 576-dot page overruns its line buffer and some firmware resets.
   const compactHead = printer.connected && isCompactHeadPrinter(printer.deviceName);
-  const wideHead = printer.connected && isWideHeadPrinter(printer.deviceName);
-  // An unrecognised printer falls back to the 384-dot pocket width so a
-  // 576-dot default cannot overrun its line buffer.
-  const unknownHead = printer.connected && !compactHead && !wideHead &&
-    printer.deviceName && s.printWidthDots === DEFAULT_PRINT_WIDTH;
-  const effectiveWidth = (compactHead || unknownHead) ? COMPACT_PRINT_WIDTH : s.printWidthDots;
+  const effectiveWidth = compactHead ? COMPACT_PRINT_WIDTH : s.printWidthDots;
   const widthRow = h('div', { class: 'set-row tappable', onclick: () => choose('Print width', PRINT_WIDTH_CHOICES.map(String), String(s.printWidthDots), v => { s.printWidthDots = +v; printer.printWidthDots = +v; persistSettings(); buildSettings(); }) },
     h('div', { class: 'grow' },
       h('div', { class: 'name' }, 'Print width'),
-      (compactHead || unknownHead)
+      compactHead
         ? h('div', { class: 'hint', style: 'margin:2px 0 0' },
           `Using ${COMPACT_PRINT_WIDTH} dots for this pocket printer`)
         : null),
@@ -1492,9 +1487,9 @@ function refreshPrinterList() {
     const batteryKnown = printer.batteryPercent >= 0;
     const batterySub = batteryKnown
       ? `${printer.batteryPercent}%`
-      : (printer.isVendorPrinter
+      : (printer.batteryPending
         ? 'Querying…'
-        : printer.hasBatterySource ? 'Reading…' : 'Not reported by this printer');
+        : printer.hasBatterySource ? 'Tap to read' : 'Not reported by this printer');
     addRow('Printer battery', batterySub,
       async () => {
         const ok = await printer.refreshBattery();

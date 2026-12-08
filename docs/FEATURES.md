@@ -289,13 +289,12 @@ Then set `https://your-domain.example/wonderful-api` in Settings → API endpoin
 * **ESC/POS** (`GS v 0` raster + feed; the `GS V` cut is opt-in and off by
   default) for receipt printers.
 * **TSPL** (`SIZE/GAP/DIRECTION/CLS/BITMAP/PRINT`) for label printers.
-* Print widths: **384 / 576 / 608 dots** (576 for known 2-inch/80 mm heads,
-  384 otherwise), matching a 2-inch, 304 dpi head. 576 dots is the printable
-  area of standard 58 mm paper at 304 dpi; 608
-  dots uses the full 2-inch head. 384 is for genuine 203 dpi / 384-dot pocket
-  printers and is selected automatically for those model families.  An
-  unrecognised printer name also defaults to 384 dots: the 576-dot default
-  overruns a 58 mm line buffer and makes the firmware reset.  Pages are
+* Print widths: **384 / 576 / 608 dots** (default 576), matching a 2-inch,
+  304 dpi head. 576 dots is the printable area of standard 58 mm paper at
+  304 dpi; 608 dots uses the full 2-inch head. 384 is for genuine 203 dpi /
+  384-dot pocket printers and is selected automatically only for those model
+  families.  **An unrecognised printer name keeps 576 dots** — a 384-dot
+  fallback made the printed font visibly small on 2-inch heads.  Pages are
   resampled to the exact selected width and can never exceed the 608-dot
   head.
 * Print darkness: **Light / Medium / Dark** (vendor density command, sent only
@@ -338,22 +337,24 @@ Then set `https://your-domain.example/wonderful-api` in Settings → API endpoin
 * Battery status is shown for every connected printer: known vendor firmware
   answers `10 FF 50 F1`, and any printer exposing the standard Bluetooth
   Battery Service (`180F`/`2A19`) is read over plain GATT and re-polled while
-  connected.  Vendor self-test, auto-shutdown sync and reconnect are
-  implemented for the known vendor families. A drop during a print triggers a
-  quiet reconnect; the write size steps back to the safe 20-byte payload and
-  the gap is widened first to keep iOS links stable.  After a failed job the
-  next print also uses a conservative profile (384 dots, light density,
-  shorter bands and slower writes) so a page that tripped the printer's
-  protection still comes out.
-* The native iOS bridge reads the negotiated ATT MTU and uses the full
-  182-byte ACKed payload, so a page is ~17 writes instead of ~150. No-response
-  links use the reference driver's 128-byte / 6 ms pacing. A write that the
-  link rejects steps down automatically (182 → 91 → 45 → 20) and retries the
-  same offset.
+  connected.  Every notifying characteristic is subscribed, so a rebrand that
+  emits the reply on a different handle still reports its level; when no level
+  arrives the row says so instead of staying on "Querying…".  Vendor
+  self-test, auto-shutdown sync and reconnect are implemented for the known
+  vendor families. A drop during a print triggers a quiet reconnect and the
+  write size steps back to the safe 20-byte payload.
+* The native iOS bridge reads the negotiated ATT MTU, but the print stream is
+  deliberately paced at the firmware-safe 20-byte payload.  A 182-byte burst
+  overran this printer's RX buffer and reset the firmware on the first print
+  after power-on; later prints only worked because the link had already
+  degraded to 20 bytes. No-response links use the reference driver's
+  128-byte / 6 ms pacing.
 * A vendor page is transmitted in protocol segments — job enable, wake,
   density, raster, 2 s drain, feed, job close — with the same settle times
   as the reference SDK. Concatenating the sequence into one burst could
-  reset the firmware's session state.
+  reset the firmware's session state.  The raster itself is a **single**
+  `GS v 0` command: banding made the motor stop and restart and printed as
+  fragments/gaps.
 * The ACKed iOS path is paced to the reference driver's throughput
   (182 B / 10 ms ≈ 18 KB/s). Faster writes filled the print buffer and the
   printer cut power after a few lines, even though every ATT write was

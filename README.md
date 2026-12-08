@@ -203,23 +203,28 @@ For reverse engineering analysis and screenshot comparison:
   - Battery on connect and via notifications: vendor printers answer
     `10 FF 50 F1`, and **any** printer that exposes the standard Bluetooth
     Battery Service (`180F` / `2A19`) is read without sending vendor bytes.
-    The level is shown for every connected printer and re-polled while
-    connected; the row also says when the printer does not report one.
-  - An unknown printer name defaults to the 384-dot pocket width instead of
-    the 576-dot default, because a 576-dot raster overruns a 58 mm line
-    buffer and makes the firmware reset.  After a failed job the next print
-    automatically drops to a conservative profile (384 dots, light density,
-    shorter bands, slower writes).
+    Every notifying characteristic is subscribed, so a rebrand that emits the
+    reply on a different handle still reports its level.  The level is shown
+    for every connected printer and re-polled while connected; the row says
+    "Not reported by this printer" instead of sitting on "Querying…" when no
+    level ever arrives.
+  - The page is sent as **one continuous raster command**.  Splitting it into
+    bands made the motor stop and restart, which printed as fragments/gaps.
+    On the native iOS link the write payload is paced at the firmware-safe
+    20 bytes; a 182-byte burst is what made the first print after power-on
+    overrun the printer's RX buffer and switch it off.  Later prints were
+    fine only because the link had already degraded to 20 bytes.
   - Classic SPP pages are paced at 512 B / 16 ms (≈32 KB/s): the previous
     8 ms burst could overrun a pocket printer's raster buffer, which showed
     up as one line printing and then the printer switching itself off
   - Common 58 mm / 203 dpi pocket families are detected by name and driven at
-    their 384-dot head width instead of the 576-dot default
-  - **Dense pages are printed in bands** with a recovery pause between them
-    (longer after ink-heavy bands), and a very dense page is printed at
-    Normal instead of Dark density. Large handwriting puts many more heated
-    dots on the head than small text; an uninterrupted run at high density is
-    what made the printer's protection cut out partway down the page
+    their 384-dot head width instead of the 576-dot default.  **An unknown
+    printer keeps the 576-dot width**: falling back to 384 made the printed
+    font visibly small on 2-inch / 304 dpi heads.
+  - A very dense page is printed at Normal instead of Dark density. Large
+    handwriting puts many more heated dots on the head than small text, and
+    the Dark setting on a dense page is what tripped the printer's
+    over-current protection partway down the page.
 
 Print quality is handled by a dedicated halftone stage: previews render at 2×
 and printed pages at 3×, then an exact area-average filter downsamples to the
